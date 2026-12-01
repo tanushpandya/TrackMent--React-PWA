@@ -26,9 +26,11 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
     return (
       <div className="min-h-screen grid place-items-center bg-[#F4F8FB]">
         <div className="text-center" style={{ animation: 'pageIn 0.3s ease both' }}>
-          <div className="w-12 h-12 mx-auto mb-4 rounded-xl brand-mark text-white text-xl font-bold grid place-items-center shadow-md">
-            TM
-          </div>
+          <img
+            src="/images/trackment_logo.png"
+            alt="TrackMent"
+            className="w-12 h-12 mx-auto mb-4 rounded-xl object-cover shadow-md"
+          />
           <div className="text-[15px] font-bold text-[#0A2540]">Loading TrackMent...</div>
           <div className="text-xs text-slate-500 mt-1">Connecting to workspace</div>
         </div>

@@ -100,9 +100,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       >
         {/* Brand Header (56px high aligned with sticky top bar) */}
         <div className="h-14 px-4 border-b border-[#D6E4EE] flex items-center gap-2.5 shrink-0">
-          <div className="w-8 h-8 rounded-lg brand-mark flex items-center justify-center text-white font-bold text-sm shadow-2xs shrink-0">
-            TM
-          </div>
+          <img
+            src="/images/trackment_logo.png"
+            alt="TrackMent"
+            className="w-8 h-8 rounded-lg object-cover shadow-2xs shrink-0"
+          />
           <div className="min-w-0 flex-1">
             <div className="text-[13.5px] font-bold text-[#0A2540] tracking-tight leading-none">
               TrackMent
