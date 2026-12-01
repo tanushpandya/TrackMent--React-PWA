@@ -35,6 +35,7 @@ import {
 import { MascotCompanionBanner } from '../../components/mascot/MascotCompanionBanner';
 import { StudentAcademicMarksCard } from '../../components/common/StudentAcademicMarksCard';
 import { ObjectivesChecklistWidget } from '../../components/dashboard/ObjectivesChecklistWidget';
+import { MentorGanttChart } from '../mentor/MentorGanttChart';
 
 export const LeadDashboard: React.FC = () => {
   const { profile } = useAuth();
@@ -576,6 +577,16 @@ export const LeadDashboard: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Institutional Phase Gantt Timeline for Team Lead */}
+      {team && (
+        <div className="surface-card p-5">
+          <MentorGanttChart
+            teams={[team]}
+            selectedTeamId={team.id}
+          />
+        </div>
+      )}
     </div>
   );
 };

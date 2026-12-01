@@ -362,11 +362,9 @@ export class TeamService {
     const { error: rpcError } = await supabase.rpc('update_team_project_info', {
       p_team_id: data.teamId,
       p_project_title: data.projectTitle,
-      p_project_gist: data.projectGist,
-      p_theme: data.theme,
-      p_branch: data.branch,
-      p_abstract: data.abstractText || null,
-      p_objectives: data.objectives || null,
+      p_abstract: data.abstractText ?? data.projectGist ?? '',
+      p_objectives: data.objectives ?? '',
+      p_theme: data.theme || null,
     });
 
     if (!rpcError) return;
