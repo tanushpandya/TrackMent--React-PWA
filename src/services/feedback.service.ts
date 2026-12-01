@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { fastCache } from '../utils/cache';
 import { FeedbackModel, FeedbackType } from '../types';
+import { filterTeamFeedback, selectActiveMeetMeSummons } from '../utils/feedbackFilter';
 
 export class FeedbackService {
   static async submit(params: {
@@ -237,14 +238,22 @@ export class FeedbackService {
 
   static async fetchForTeam(teamId: number): Promise<FeedbackModel[]> {
     return fastCache.dedupe(`feedback_${teamId}`, async () => {
-      const { data, error } = await supabase
-        .from('feedback')
-        .select('*, profiles:mentor_id(full_name)')
-        .eq('team_id', teamId)
-        .order('created_at', { ascending: false });
+      const [feedbackRes, ledgerRes] = await Promise.all([
+        supabase
+          .from('feedback')
+          .select('*, profiles:mentor_id(full_name)')
+          .eq('team_id', teamId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('meeting_ledger')
+          .select('meeting_date')
+          .eq('team_id', teamId),
+      ]);
 
-      if (error) throw error;
-      return (data || []).map(this.mapFeedback);
+      if (feedbackRes.error) throw feedbackRes.error;
+      const mapped = (feedbackRes.data || []).map(this.mapFeedback);
+      const ledgerRows = ledgerRes.error ? [] : (ledgerRes.data || []);
+      return filterTeamFeedback(mapped, ledgerRows);
     }, 15000);
   }
 
@@ -253,16 +262,8 @@ export class FeedbackService {
   }
 
   static async fetchActiveMeetMe(teamId: number): Promise<FeedbackModel | null> {
-    const { data } = await supabase
-      .from('feedback')
-      .select('*, profiles:mentor_id(full_name)')
-      .eq('team_id', teamId)
-      .eq('feedback_type', 'MEET_ME')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    return data ? this.mapFeedback(data) : null;
+    const filtered = await this.fetchForTeam(teamId);
+    return selectActiveMeetMeSummons(filtered);
   }
 
   static async sendBroadcastNotice(params: {

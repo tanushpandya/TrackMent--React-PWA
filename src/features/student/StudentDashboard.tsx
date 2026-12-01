@@ -33,6 +33,7 @@ import {
 import { MascotCompanionBanner } from '../../components/mascot/MascotCompanionBanner';
 import { StudentAcademicMarksCard } from '../../components/common/StudentAcademicMarksCard';
 import { ObjectivesChecklistWidget } from '../../components/dashboard/ObjectivesChecklistWidget';
+import { selectActiveMeetMeSummons } from '../../utils/feedbackFilter';
 
 export const StudentDashboard: React.FC = () => {
   const { profile, user, isLead } = useAuth();
@@ -135,7 +136,7 @@ export const StudentDashboard: React.FC = () => {
   const total = p1 + p2 + p3;
   const hasMarks = evaluations.length > 0;
 
-  const activeSummons = feedbackList.find((f) => f.feedbackType === 'MEET_ME');
+  const activeSummons = selectActiveMeetMeSummons(feedbackList, upcomingMeeting);
   const directives = feedbackList.filter((f) => {
     const text = (f.content || f.comment || '').trim();
     if (text.startsWith('Broadcast Notice:') && f.createdAt) {
