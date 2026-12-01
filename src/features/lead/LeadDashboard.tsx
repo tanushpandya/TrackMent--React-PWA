@@ -397,8 +397,9 @@ export const LeadDashboard: React.FC = () => {
 
       {/* 2-Column Desktop Grid (8 cols / 4 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left (8 cols): Recent Contributions Table */}
-        <div className="lg:col-span-8 surface-card rounded-xl overflow-hidden">
+        {/* Left (8 cols): Contributions, Milestone Deliverables & Phase Gantt Timeline */}
+        <div className="lg:col-span-8 space-y-5">
+          <div className="surface-card rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[#D6E4EE] flex items-center justify-between">
             <div>
               <h2 className="text-[14px] font-bold text-[#0A2540]">Recent Team Contributions</h2>
@@ -464,58 +465,30 @@ export const LeadDashboard: React.FC = () => {
               </tbody>
             </table>
           </div>
-        </div>
-
-        {/* Right (4 cols): Mentor Feedback & Governance Shortcuts */}
-        <div className="lg:col-span-4 space-y-5">
-          {/* Mentor Feedback & Guidance Cards */}
-          <div className="surface-card rounded-xl p-5 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-[14.5px] font-bold text-[#0A2540]">Mentor Guidance</h2>
-              <span className="font-mono text-xs font-bold text-slate-400">{directives.length}</span>
-            </div>
-
-            {directives.length === 0 ? (
-              <div className="p-6 rounded-xl border border-[#D6E4EE] bg-slate-50/50 text-center text-xs text-slate-400">
-                No mentor guidance or directives issued yet.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {directives.map((d: any, idx) => {
-                  const isSummons =
-                    (d.directiveType || '').toLowerCase().includes('summons') || d.feedbackType === 'MEET_ME';
-                  return (
-                    <div
-                      key={d.id || idx}
-                      className={`p-3.5 rounded-xl border space-y-1.5 ${
-                        isSummons
-                          ? 'border-[#FECDD3] bg-[#FFF1F2]/60'
-                          : 'border-[#BFDBFE] bg-[#EFF6FF]/45'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
-                            isSummons ? 'bg-[#BE123C] text-white' : 'bg-[#1D63ED] text-white'
-                          }`}
-                        >
-                          {d.directiveType || d.feedbackType || 'Directive'}
-                        </span>
-                        <span className="text-[11px] text-slate-400 font-mono">
-                          {d.createdAt ? new Date(d.createdAt).toLocaleDateString() : ''}
-                        </span>
-                      </div>
-                      <div className="text-xs font-bold text-[#0A2540]">
-                        {d.mentorName || d.author || mentorName}
-                      </div>
-                      <p className="text-xs text-slate-700 leading-relaxed">{d.content || d.comment}</p>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
           </div>
 
+          {/* Lead-Editable Project Objectives Checklist */}
+          {team && (
+            <ObjectivesChecklistWidget
+              team={team}
+              isLeader={true}
+              onUpdated={loadData}
+            />
+          )}
+
+          {/* Institutional Phase Gantt Timeline for Team Lead */}
+          {team && (
+            <div className="surface-card p-5">
+              <MentorGanttChart
+                teams={[team]}
+                selectedTeamId={team.id}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Right (4 cols): Governance, Academic Marks & Mentor Guidance */}
+        <div className="lg:col-span-4 space-y-5">
           {/* Quick Lead Governance Shortcuts */}
           <div className="surface-card rounded-xl p-5 space-y-3">
             <h3 className="text-[14px] font-bold text-[#0A2540]">Lead Governance</h3>
@@ -566,27 +539,55 @@ export const LeadDashboard: React.FC = () => {
             loading={loading}
           />
 
-          {/* Lead-Editable Project Objectives Checklist */}
-          {team && (
-            <ObjectivesChecklistWidget
-              team={team}
-              isLeader={true}
-              onUpdated={loadData}
-              compact
-            />
-          )}
+          {/* Mentor Feedback & Guidance Cards (scrollable so long history never stretches layout) */}
+          <div className="surface-card rounded-xl p-5 space-y-3.5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[14.5px] font-bold text-[#0A2540]">Mentor Guidance</h2>
+              <span className="font-mono text-xs font-bold text-slate-400">{directives.length}</span>
+            </div>
+
+            {directives.length === 0 ? (
+              <div className="p-6 rounded-xl border border-[#D6E4EE] bg-slate-50/50 text-center text-xs text-slate-400">
+                No mentor guidance or directives issued yet.
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
+                {directives.map((d: any, idx) => {
+                  const isSummons =
+                    (d.directiveType || '').toLowerCase().includes('summons') || d.feedbackType === 'MEET_ME';
+                  return (
+                    <div
+                      key={d.id || idx}
+                      className={`p-3.5 rounded-xl border space-y-1.5 ${
+                        isSummons
+                          ? 'border-[#FECDD3] bg-[#FFF1F2]/60'
+                          : 'border-[#BFDBFE] bg-[#EFF6FF]/45'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
+                            isSummons ? 'bg-[#BE123C] text-white' : 'bg-[#1D63ED] text-white'
+                          }`}
+                        >
+                          {d.directiveType || d.feedbackType || 'Directive'}
+                        </span>
+                        <span className="text-[11px] text-slate-400 font-mono">
+                          {d.createdAt ? new Date(d.createdAt).toLocaleDateString() : ''}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold text-[#0A2540]">
+                        {d.mentorName || d.author || mentorName}
+                      </div>
+                      <p className="text-xs text-slate-700 leading-relaxed">{d.content || d.comment}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
-
-      {/* Institutional Phase Gantt Timeline for Team Lead */}
-      {team && (
-        <div className="surface-card p-5">
-          <MentorGanttChart
-            teams={[team]}
-            selectedTeamId={team.id}
-          />
-        </div>
-      )}
     </div>
   );
 };
