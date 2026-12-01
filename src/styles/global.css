@@ -359,3 +359,26 @@
 .orb-cheered-ring {
   animation: orbPulseGlow 2.2s ease-in-out infinite;
 }
+
+/* Accessible keyboard focus rings across all interactive elements */
+:is(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid #1D63ED;
+  outline-offset: 2px;
+}
+
+/* Comfortable 44px minimum touch targets on touch devices */
+@media (pointer: coarse) {
+  :is(button, a.btn, input, select) {
+    min-height: 44px;
+  }
+}
+
+/* Respect user reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

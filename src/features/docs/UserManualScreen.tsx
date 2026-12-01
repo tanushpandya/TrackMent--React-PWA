@@ -71,11 +71,17 @@ export const UserManualScreen: React.FC = () => {
     <div style={{ animation: 'pageIn 0.35s ease both', maxWidth: 960, margin: '0 auto', paddingBottom: 60 }}>
       <button
         type="button"
-        onClick={() => navigate(-1)}
+        onClick={() => {
+          if (window.history.length > 1) {
+            navigate(-1);
+          } else {
+            navigate('/dashboard');
+          }
+        }}
         className="btn btn-sm"
         style={{ marginBottom: 16, display: 'inline-flex', alignItems: 'center', gap: 6 }}
       >
-        <ArrowLeft size={14} />
+        <ArrowLeft size={14} aria-hidden="true" />
         <span>Back to Dashboard</span>
       </button>
 
@@ -89,10 +95,10 @@ export const UserManualScreen: React.FC = () => {
       <div
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
           alignItems: 'center',
           gap: 8,
-          overflowX: 'auto',
-          paddingBottom: 8,
+          paddingBottom: 10,
           marginBottom: 20,
           borderBottom: '1.5px solid #D5E8EF',
         }}

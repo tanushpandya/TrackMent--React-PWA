@@ -481,9 +481,27 @@ export const router = createBrowserRouter([
     ],
   },
 
+  // Convenience alias so any /dashboard link routes cleanly to the user's role dashboard
+  {
+    path: '/dashboard',
+    element: <RootRedirect />,
+  },
+
   // 404 Catch-All
   {
     path: '*',
     element: <NotFoundPage />,
   },
 ]);
+
+// Reset scroll position to top on SPA route transitions (unless navigating to a hash anchor)
+let lastPathname = '';
+router.subscribe((state) => {
+  const { pathname, hash } = state.location;
+  if (pathname !== lastPathname) {
+    lastPathname = pathname;
+    if (!hash) {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }
+});

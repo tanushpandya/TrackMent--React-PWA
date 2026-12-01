@@ -135,7 +135,7 @@ export const ReviewContributionsScreen: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => navigate('/student/dashboard')}
+            onClick={() => navigate('/lead/dashboard')}
             className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors"
           >
             ← Back to Dashboard
