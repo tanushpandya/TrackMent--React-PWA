@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { AuthService } from '../../services/auth.service';
 import { AppCard } from '../../components/common/AppCard';
+import { parseStudentEmail } from '../../utils/emailRole';
+import { formatUserError } from '../../utils/errorSanitizer';
+import { BrowserNotificationService } from '../../utils/notifications';
 
 const BRANCHES = [
   'CSE',
@@ -29,6 +32,8 @@ export const StudentProfileScreen: React.FC = () => {
   const { showToast } = useToast();
   const navigate = useNavigate();
 
+  const emailInfo = parseStudentEmail(user?.email);
+
   const [fullName, setFullName] = useState(
     profile?.fullName ||
       (user?.user_metadata?.full_name as string) ||
@@ -36,16 +41,41 @@ export const StudentProfileScreen: React.FC = () => {
       user?.email?.split('@')[0] ||
       ''
   );
-  const [usn, setUsn] = useState(profile?.usn || '');
-  const [branch, setBranch] = useState(profile?.branch || 'CSE');
+  const [usnFormat, setUsnFormat] = useState<'1RV' | 'RVCE'>(() => {
+    if (profile?.usn?.startsWith('RVCE')) return 'RVCE';
+    return '1RV';
+  });
+  const [usn, setUsn] = useState(profile?.usn || emailInfo?.usnPrefix || '');
+  const [branch, setBranch] = useState(profile?.branch || emailInfo?.branchLabel || 'CSE');
   const [section, setSection] = useState(profile?.section || 'A');
   const [semester, setSemester] = useState<number>(profile?.semester || 6);
   const [skills, setSkills] = useState<string[]>(profile?.skills || []);
   const [skillInput, setSkillInput] = useState('');
   const [interests, setInterests] = useState<string[]>(profile?.interests || []);
   const [interestInput, setInterestInput] = useState('');
+  const [privacyAccepted, setPrivacyAccepted] = useState(Boolean(profile?.privacyAccepted));
+  const [ageVerified, setAgeVerified] = useState(Boolean(profile?.ageOrGuardianVerified));
+  const [directoryDiscoverable, setDirectoryDiscoverable] = useState(
+    profile?.directoryDiscoverable ?? true
+  );
+  const [emailBroadcastsEnabled, setEmailBroadcastsEnabled] = useState(
+    profile?.emailBroadcastsEnabled ?? true
+  );
+  const [browserAlertsOptIn, setBrowserAlertsOptIn] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleUsnFormatChange = (fmt: '1RV' | 'RVCE') => {
+    setUsnFormat(fmt);
+    const trimmed = usn.trim().toUpperCase();
+    if (fmt === 'RVCE' && trimmed.startsWith('1RV')) {
+      setUsn(`RVCE${trimmed.slice(3)}`);
+    } else if (fmt === '1RV' && trimmed.startsWith('RVCE')) {
+      setUsn(`1RV${trimmed.slice(4)}`);
+    } else if (!trimmed && emailInfo) {
+      setUsn(fmt === 'RVCE' ? emailInfo.rvcePrefix : emailInfo.usnPrefix);
+    }
+  };
 
   const addSkill = (e: React.KeyboardEvent | React.MouseEvent) => {
     if ('key' in e && e.key !== 'Enter') return;
@@ -91,9 +121,21 @@ export const StudentProfileScreen: React.FC = () => {
       return;
     }
 
+    if (!privacyAccepted) {
+      setErrorMsg('Please accept the Privacy Policy and Terms of Service to continue.');
+      return;
+    }
+    if (!ageVerified) {
+      setErrorMsg('Please confirm that you are 18+ or have parent/guardian authorization as an enrolled RVCE student.');
+      return;
+    }
+
     setLoading(true);
     setErrorMsg(null);
     try {
+      if (browserAlertsOptIn) {
+        await BrowserNotificationService.requestPermission();
+      }
       if (profile) {
         await AuthService.saveProfile({
           id: profile.id,
@@ -104,6 +146,10 @@ export const StudentProfileScreen: React.FC = () => {
           semester,
           skills,
           interests,
+          privacyAccepted,
+          ageOrGuardianVerified: ageVerified,
+          directoryDiscoverable,
+          emailBroadcastsEnabled,
         });
       } else {
         await AuthService.createStudentProfile({
@@ -114,6 +160,10 @@ export const StudentProfileScreen: React.FC = () => {
           semester,
           skills,
           interests,
+          privacyAccepted,
+          ageOrGuardianVerified: ageVerified,
+          directoryDiscoverable,
+          emailBroadcastsEnabled,
         });
       }
 
@@ -121,7 +171,7 @@ export const StudentProfileScreen: React.FC = () => {
       showToast('Profile saved successfully.', 'success');
       navigate('/team-formation/before-team');
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to save student profile.');
+      setErrorMsg(formatUserError(err, 'Failed to save student profile.'));
     } finally {
       setLoading(false);
     }
@@ -184,6 +234,27 @@ export const StudentProfileScreen: React.FC = () => {
               <label className="form-label" htmlFor="usn">
                 USN (University Seat Number)
               </label>
+              <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+                {(['1RV', 'RVCE'] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => handleUsnFormatChange(fmt)}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: 99,
+                      border: usnFormat === fmt ? '1px solid #1D63ED' : '1px solid #D5E8EF',
+                      background: usnFormat === fmt ? '#EFF6FF' : '#FFFFFF',
+                      color: usnFormat === fmt ? '#1D63ED' : '#5E788C',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {fmt === '1RV' ? '1RV... (VTU)' : 'RVCE...'}
+                  </button>
+                ))}
+              </div>
               <input
                 id="usn"
                 type="text"
@@ -191,7 +262,7 @@ export const StudentProfileScreen: React.FC = () => {
                 value={usn}
                 onChange={(e) => setUsn(e.target.value.toUpperCase())}
                 className="form-input"
-                placeholder="1RV22CS045"
+                placeholder={usnFormat === 'RVCE' ? 'RVCE22CS045' : '1RV22CS045'}
               />
               <div className="form-hint">Accepted: 1RV22CS045 or RVCE22CS045</div>
             </div>
@@ -363,7 +434,74 @@ export const StudentProfileScreen: React.FC = () => {
             </div>
           </div>
 
-          <div style={{ marginTop: 28, display: 'flex', justifyContent: 'flex-end' }}>
+          {/* Consent & Privacy Preferences */}
+          <div className="mt-5 p-4 rounded-xl border border-[#D6E4EE] bg-slate-50/70 space-y-3 text-xs">
+            <div className="font-bold text-[#0A2540]">Privacy, Consent &amp; Preferences</div>
+
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={privacyAccepted}
+                onChange={(e) => setPrivacyAccepted(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span className="text-slate-700 leading-relaxed">
+                I have read and accept the{' '}
+                <Link to="/privacy" className="text-[#1D63ED] font-semibold hover:underline">
+                  Privacy Policy
+                </Link>{' '}
+                and{' '}
+                <Link to="/terms" className="text-[#1D63ED] font-semibold hover:underline">
+                  Terms of Service
+                </Link>
+                . *
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={ageVerified}
+                onChange={(e) => setAgeVerified(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span className="text-slate-700 leading-relaxed">
+                I confirm I am at least 18 years old or enrolled at RVCE with parent/guardian authorization. *
+              </span>
+            </label>
+
+            <label className="flex items-center justify-between gap-3 pt-1 border-t border-slate-200/70 cursor-pointer">
+              <span className="text-slate-700">Show my profile in Team Formation Student Directory</span>
+              <input
+                type="checkbox"
+                checked={directoryDiscoverable}
+                onChange={(e) => setDirectoryDiscoverable(e.target.checked)}
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-slate-700">Receive Faculty Broadcast Announcements by Email</span>
+              <input
+                type="checkbox"
+                checked={emailBroadcastsEnabled}
+                onChange={(e) => setEmailBroadcastsEnabled(e.target.checked)}
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-slate-700">Enable Browser Push Alerts for mentor summons &amp; meetings</span>
+              <input
+                type="checkbox"
+                checked={browserAlertsOptIn}
+                onChange={(e) => setBrowserAlertsOptIn(e.target.checked)}
+              />
+            </label>
+          </div>
+
+          <div style={{ marginTop: 24, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+            <Link to="/profile/faculty" className="text-xs font-semibold text-[#1D63ED] hover:underline">
+              Are you faculty? Switch to Faculty Onboarding →
+            </Link>
             <button type="submit" disabled={loading} className="btn btn-primary" style={{ padding: '12px 24px' }}>
               {loading ? 'Saving Profile...' : 'Save & Continue to Workspace ↗'}
             </button>

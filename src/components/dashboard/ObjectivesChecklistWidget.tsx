@@ -4,6 +4,9 @@ import {
   Circle,
   Plus,
   Trash2,
+  Pencil,
+  Check,
+  X,
   ListTodo,
   AlertCircle,
   Loader2,
@@ -111,6 +114,8 @@ export const ObjectivesChecklistWidget: React.FC<Props> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [editingText, setEditingText] = useState('');
 
   useEffect(() => {
     if (!isSaving) {
@@ -157,6 +162,23 @@ export const ObjectivesChecklistWidget: React.FC<Props> = ({
   const handleDelete = (index: number) => {
     if (!isLeader || isSaving) return;
     const next = items.filter((_, i) => i !== index);
+    handlePersist(next);
+  };
+
+  const handleStartEdit = (index: number) => {
+    if (!isLeader || isSaving) return;
+    setEditingIndex(index);
+    setEditingText(items[index].text);
+  };
+
+  const handleSaveEdit = (index: number) => {
+    if (!isLeader || isSaving) return;
+    const trimmed = editingText.trim();
+    if (!trimmed) return;
+    const next = [...items];
+    next[index] = { ...next[index], text: trimmed };
+    setEditingIndex(null);
+    setEditingText('');
     handlePersist(next);
   };
 
@@ -434,18 +456,83 @@ export const ObjectivesChecklistWidget: React.FC<Props> = ({
                     </div>
 
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontSize: 13.5,
-                          lineHeight: 1.6,
-                          color: item.completed ? '#94A3B8' : '#1E293B',
-                          textDecoration: item.completed ? 'line-through' : 'none',
-                          fontWeight: item.completed ? 500 : 600,
-                          wordBreak: 'break-word',
-                        }}
-                      >
-                        {displayText}
-                      </div>
+                      {editingIndex === idx ? (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                        >
+                          <input
+                            type="text"
+                            value={editingText}
+                            onChange={(e) => setEditingText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleSaveEdit(idx);
+                              } else if (e.key === 'Escape') {
+                                setEditingIndex(null);
+                              }
+                            }}
+                            style={{
+                              flex: 1,
+                              padding: '6px 10px',
+                              borderRadius: 8,
+                              border: '1.5px solid #0B4D88',
+                              fontSize: 13,
+                              outline: 'none',
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveEdit(idx)}
+                            title="Save"
+                            style={{
+                              width: 28,
+                              height: 28,
+                              borderRadius: 6,
+                              border: 'none',
+                              background: '#10B981',
+                              color: '#FFFFFF',
+                              display: 'grid',
+                              placeItems: 'center',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Check size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingIndex(null)}
+                            title="Cancel"
+                            style={{
+                              width: 28,
+                              height: 28,
+                              borderRadius: 6,
+                              border: '1px solid #CBD5E1',
+                              background: '#FFFFFF',
+                              color: '#64748B',
+                              display: 'grid',
+                              placeItems: 'center',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            fontSize: 13.5,
+                            lineHeight: 1.6,
+                            color: item.completed ? '#94A3B8' : '#1E293B',
+                            textDecoration: item.completed ? 'line-through' : 'none',
+                            fontWeight: item.completed ? 500 : 600,
+                            wordBreak: 'break-word',
+                          }}
+                        >
+                          {displayText}
+                        </div>
+                      )}
 
                       {isLong && (
                         <button
@@ -485,11 +572,32 @@ export const ObjectivesChecklistWidget: React.FC<Props> = ({
                       </span>
                     )}
                     {isLeader && (
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(idx)}
-                        disabled={isSaving}
-                        title="Remove deliverable"
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(idx)}
+                          disabled={isSaving}
+                          title="Edit deliverable"
+                          style={{
+                            width: 32,
+                            height: 32,
+                            borderRadius: 8,
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#94A3B8',
+                            display: 'grid',
+                            placeItems: 'center',
+                            cursor: 'pointer',
+                            transition: 'all 0.15s ease',
+                          }}
+                        >
+                          <Pencil size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(idx)}
+                          disabled={isSaving}
+                          title="Remove deliverable"
                         style={{
                           width: 32,
                           height: 32,
@@ -513,6 +621,7 @@ export const ObjectivesChecklistWidget: React.FC<Props> = ({
                       >
                         <Trash2 size={16} />
                       </button>
+                      </>
                     )}
                   </div>
                 </div>

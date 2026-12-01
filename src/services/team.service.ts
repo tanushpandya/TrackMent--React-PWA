@@ -1,6 +1,7 @@
 import { supabase, PROOFS_BUCKET, REPORTS_BUCKET } from './supabase';
 import { fastCache } from '../utils/cache';
 import { StorageService } from './storage.service';
+import { generateSecureTeamCode } from '../utils/auth-security';
 import {
   TeamModel,
   ProfileModel,
@@ -142,6 +143,107 @@ export class TeamService {
     return this.fetchRoster(teamId);
   }
 
+  static async inspectTeamRoster(teamId: number): Promise<ProfileModel[]> {
+    try {
+      const { data: res, error } = await supabase.rpc('inspect_team_roster', {
+        p_team_id: teamId,
+      });
+      if (!error && Array.isArray(res)) {
+        return res.map((r: any) => ({
+          id: (r.id || r.user_id || '').toString(),
+          email: r.email || '',
+          fullName: r.full_name || '',
+          role: r.is_lead ? 'TEAM_LEAD' : r.role || 'STUDENT',
+          usn: r.usn,
+          branch: r.branch,
+          section: r.section,
+          semester: r.semester,
+          skills: r.skills || [],
+          interests: r.interests || [],
+          department: r.department,
+          facultyCode: r.faculty_code,
+        }));
+      }
+    } catch (_) {}
+    return this.fetchRoster(teamId);
+  }
+
+  static async fetchBatchRosters(teamIds: number[]): Promise<Record<number, ProfileModel[]>> {
+    const out: Record<number, ProfileModel[]> = {};
+    if (teamIds.length === 0) return out;
+    for (const tid of teamIds) out[tid] = [];
+    try {
+      const { data, error } = await supabase
+        .from('team_members')
+        .select('team_id, profiles(*)')
+        .in('team_id', teamIds);
+
+      if (!error && Array.isArray(data)) {
+        for (const row of data as any[]) {
+          const tid = Number(row.team_id);
+          const p = row.profiles;
+          if (!p) continue;
+          out[tid] = out[tid] || [];
+          out[tid].push({
+            id: p.id,
+            email: p.email || '',
+            fullName: p.full_name || '',
+            role: p.role,
+            usn: p.usn,
+            branch: p.branch,
+            section: p.section,
+            semester: p.semester,
+            skills: p.skills || [],
+            interests: p.interests || [],
+            department: p.department,
+            facultyCode: p.faculty_code,
+          });
+        }
+        return out;
+      }
+    } catch (_) {}
+
+    await Promise.all(
+      teamIds.map(async (tid) => {
+        out[tid] = await this.inspectTeamRoster(tid);
+      })
+    );
+    return out;
+  }
+
+  static async findTeamByCode(code: string): Promise<TeamModel | null> {
+    const cleanCode = code.trim().toUpperCase();
+    if (!cleanCode) return null;
+    const dir = await this.fetchTeamDirectory(200, 0);
+    return dir.find((d) => d.team.teamCode.toUpperCase() === cleanCode)?.team ?? null;
+  }
+
+  static async updateTeamName(teamId: number, newTeamName: string): Promise<void> {
+    const clean = newTeamName.trim();
+    if (!clean) throw new Error('Team name cannot be empty.');
+    fastCache.invalidate(`team_${teamId}`);
+    fastCache.invalidate('my_team_');
+    fastCache.invalidate('team_directory');
+
+    const { error: rpcErr } = await supabase.rpc('update_team_name', {
+      p_team_id: teamId,
+      p_new_name: clean,
+    });
+    if (!rpcErr) return;
+
+    const isMissing =
+      rpcErr.code === 'PGRST202' ||
+      rpcErr.code === '42883' ||
+      rpcErr.message?.includes('does not exist');
+    if (!isMissing) throw rpcErr;
+
+    const { error } = await supabase
+      .from('teams')
+      .update({ team_name: clean, updated_at: new Date().toISOString() })
+      .eq('id', teamId);
+    if (error) throw error;
+  }
+
   static async fetchMentorTeams(mentorId: string): Promise<TeamModel[]> {
     const { data } = await supabase
       .from('teams')
@@ -151,51 +253,50 @@ export class TeamService {
     return (data || []).map(this.mapTeam);
   }
 
-  static async fetchAllTeams(excludeTeamId?: number): Promise<TeamModel[]> {
-    return fastCache.dedupe(`all_teams_${excludeTeamId || 0}`, async () => {
-      try {
-        const { data, error } = await supabase.rpc('get_recruiting_teams');
-        if (!error && Array.isArray(data)) {
-          const teams = data.map(this.mapTeam);
-          return excludeTeamId ? teams.filter((t) => t.id !== excludeTeamId) : teams;
-        }
-      } catch (_) {}
+  static async fetchAllTeams(excludeTeamId?: number, limit = 50, offset = 0): Promise<TeamModel[]> {
+    return fastCache.dedupe(`all_teams_${excludeTeamId || 0}_${limit}_${offset}`, async () => {
+      let { data, error } = await supabase.rpc('get_recruiting_teams', {
+        p_limit: limit,
+        p_offset: offset,
+      });
 
-      const { data } = await supabase
-        .from('teams')
-        .select('id, team_name, project_title, project_gist, theme, branch, leader_id, mentor_id, current_progress_pct, created_at, updated_at')
-        .order('id', { ascending: false });
+      if (
+        error &&
+        (error.code === 'PGRST202' || error.code === '42883' || error.message?.includes('does not exist'))
+      ) {
+        const legacy = await supabase.rpc('get_recruiting_teams');
+        data = legacy.data;
+        error = legacy.error;
+      }
 
-      const teams = (data || []).map(this.mapTeam);
+      if (error) throw error;
+      const teams = (Array.isArray(data) ? data : []).map(this.mapTeam);
       return excludeTeamId ? teams.filter((t) => t.id !== excludeTeamId) : teams;
     }, 20000);
   }
 
-  static async fetchTeamDirectory(): Promise<TeamDirectoryEntry[]> {
-    return fastCache.dedupe('team_directory', async () => {
-      try {
-        const { data, error } = await supabase.rpc('get_team_directory');
-        if (!error && Array.isArray(data)) {
-          return data.map((d: any) => ({
-            team: this.mapTeam(d),
-            leaderName: d.leader_name || d.leader?.full_name,
-            leaderUsn: d.leader_usn || d.leader?.usn,
-            leaderEmail: d.leader_email || d.leader?.email,
-          }));
-        }
-      } catch (_) {}
+  static async fetchTeamDirectory(limit = 100, offset = 0): Promise<TeamDirectoryEntry[]> {
+    return fastCache.dedupe(`team_directory_${limit}_${offset}`, async () => {
+      let { data, error } = await supabase.rpc('get_team_directory', {
+        p_limit: limit,
+        p_offset: offset,
+      });
 
-      const { data } = await supabase
-        .from('teams')
-        .select('*, leader:profiles!leader_id(full_name, usn, email)')
-        .order('id', { ascending: false })
-        .limit(1000);
+      if (
+        error &&
+        (error.code === 'PGRST202' || error.code === '42883' || error.message?.includes('does not exist'))
+      ) {
+        const legacy = await supabase.rpc('get_team_directory');
+        data = legacy.data;
+        error = legacy.error;
+      }
 
-      return (data || []).map((d: any) => ({
+      if (error) throw error;
+      return (Array.isArray(data) ? data : []).map((d: any) => ({
         team: this.mapTeam(d),
-        leaderName: d.leader?.full_name,
-        leaderUsn: d.leader?.usn,
-        leaderEmail: d.leader?.email,
+        leaderName: d.leader_name || d.leader?.full_name,
+        leaderUsn: d.leader_usn || d.leader?.usn,
+        leaderEmail: d.leader_email || d.leader?.email,
       }));
     }, 20000);
   }
@@ -212,9 +313,7 @@ export class TeamService {
     const leaderId = data.leaderId || (await supabase.auth.getUser()).data.user?.id;
     if (!leaderId) throw new Error('Not signed in');
 
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    const rand = Array.from({ length: 5 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-    const teamCode = `TM-${rand}`;
+    const teamCode = generateSecureTeamCode();
 
     const { data: created, error } = await supabase
       .from('teams')
@@ -400,35 +499,11 @@ export class TeamService {
       p_member_id: memberId,
     });
 
-    if (!rpcError) {
-      if (res && res.storage_paths && Array.isArray(res.storage_paths) && res.storage_paths.length > 0) {
-        await supabase.storage.from(PROOFS_BUCKET).remove(res.storage_paths).catch(() => {});
-      }
-      return;
+    if (rpcError) throw rpcError;
+
+    if (res && res.storage_paths && Array.isArray(res.storage_paths) && res.storage_paths.length > 0) {
+      await supabase.storage.from(PROOFS_BUCKET).remove(res.storage_paths).catch(() => {});
     }
-
-    // QA-002: If RPC does not exist, run direct delete with row check
-    if (
-      rpcError.code === 'PGRST202' ||
-      rpcError.code === '42883' ||
-      rpcError.message?.includes('function') ||
-      rpcError.message?.includes('does not exist')
-    ) {
-      const { data: deleted, error: deleteErr } = await supabase
-        .from('team_members')
-        .delete()
-        .eq('team_id', teamId)
-        .eq('user_id', memberId)
-        .select('id');
-
-      if (deleteErr) throw deleteErr;
-      if (!deleted || deleted.length === 0) {
-        throw new Error('Member could not be removed: member not found or permission denied.');
-      }
-      return;
-    }
-
-    throw rpcError;
   }
 
   static async fetchDepartures(teamId: number): Promise<TeamDeparture[]> {
@@ -458,54 +533,39 @@ export class TeamService {
     fastCache.invalidate('my_teams_mentor_');
     fastCache.invalidate(`team_${params.teamId}`);
 
-    // Try claim by ID RPC
+    if (params.teamCode) {
+      const cleanCode = params.teamCode.trim().toUpperCase();
+      const { data: codeRes, error: codeErr } = await supabase.rpc('claim_team_by_code', {
+        p_code: cleanCode,
+      });
+      if (!codeErr) {
+        if (codeRes) {
+          const claimedId = typeof codeRes === 'number' ? codeRes : parseInt(String(codeRes), 10);
+          return await this.fetchTeamById(claimedId);
+        }
+        return null;
+      }
+
+      const isMissingCodeRpc =
+        codeErr.code === 'PGRST202' ||
+        codeErr.code === '42883' ||
+        codeErr.message?.includes('does not exist');
+      if (!isMissingCodeRpc) throw codeErr;
+
+      const { data: idWithCodeRes, error: idWithCodeErr } = await supabase.rpc('claim_team_by_id', {
+        p_team_id: params.teamId,
+        p_team_code: cleanCode,
+      });
+      if (idWithCodeErr) throw idWithCodeErr;
+      return idWithCodeRes ? await this.fetchTeamById(params.teamId) : null;
+    }
+
     const { data: res, error: idErr } = await supabase.rpc('claim_team_by_id', {
       p_team_id: params.teamId,
     });
+    if (idErr) throw idErr;
 
-    if (!idErr && res) {
-      return await this.fetchTeamById(params.teamId);
-    }
-    // QA-014: If business rule failed (mentor capacity, already claimed), throw error
-    if (
-      idErr &&
-      !idErr.message?.includes('does not exist') &&
-      idErr.code !== 'PGRST202' &&
-      idErr.code !== '42883'
-    ) {
-      throw idErr;
-    }
-
-    // Try claim by Code RPC if code provided
-    if (params.teamCode) {
-      const { data: codeRes, error: codeErr } = await supabase.rpc('claim_team_by_code', {
-        p_code: params.teamCode.trim().toUpperCase(),
-      });
-      if (!codeErr && codeRes) {
-        const claimedId = typeof codeRes === 'number' ? codeRes : parseInt(codeRes, 10);
-        return await this.fetchTeamById(claimedId);
-      }
-      if (
-        codeErr &&
-        !codeErr.message?.includes('does not exist') &&
-        codeErr.code !== 'PGRST202' &&
-        codeErr.code !== '42883'
-      ) {
-        throw codeErr;
-      }
-    }
-
-    // If RPCs were missing, try safe update that verifies mentor_id is null
-    const { data: updated, error: updateErr } = await supabase
-      .from('teams')
-      .update({ mentor_id: params.mentorId, updated_at: new Date().toISOString() })
-      .eq('id', params.teamId)
-      .is('mentor_id', null)
-      .select()
-      .maybeSingle();
-
-    if (updateErr) throw updateErr;
-    return updated ? this.mapTeam(updated) : null;
+    return res ? await this.fetchTeamById(params.teamId) : null;
   }
 
   static async abandonTeam(teamId: number): Promise<void> {
@@ -536,36 +596,39 @@ export class TeamService {
     throw rpcError;
   }
 
-  static async searchAvailableStudents(query = '', branch = ''): Promise<ProfileModel[]> {
-    const cacheKey = `avail_students_${query.trim().toLowerCase()}_${branch.trim().toLowerCase()}`;
+  static async searchAvailableStudents(
+    query = '',
+    branch = '',
+    section = '',
+    semester?: number,
+    limit = 50,
+    offset = 0
+  ): Promise<ProfileModel[]> {
+    const cacheKey = `avail_students_${query.trim().toLowerCase()}_${branch.trim().toLowerCase()}_${section}_${semester ?? 'all'}_${limit}_${offset}`;
     return fastCache.dedupe(cacheKey, async () => {
-      try {
-        const { data, error } = await supabase.rpc('search_available_students', {
+      let { data, error } = await supabase.rpc('search_available_students', {
+        p_query: query || null,
+        p_branch: branch || null,
+        p_section: section || null,
+        p_semester: semester ?? null,
+        p_limit: limit,
+        p_offset: offset,
+      });
+
+      if (
+        error &&
+        (error.code === 'PGRST202' || error.code === '42883' || error.message?.includes('does not exist'))
+      ) {
+        const legacy = await supabase.rpc('search_available_students', {
           p_query: query,
           p_branch: branch || null,
         });
-        if (!error && Array.isArray(data)) {
-          return data.map((p: any) => ({
-            id: p.id,
-            email: p.email || '',
-            fullName: p.full_name || '',
-            role: 'STUDENT',
-            usn: p.usn,
-            branch: p.branch,
-            section: p.section,
-            semester: p.semester,
-            skills: p.skills || [],
-            interests: p.interests || [],
-          }));
-        }
-      } catch (_) {}
+        data = legacy.data;
+        error = legacy.error;
+      }
 
-      let q = supabase.from('profiles').select('*').eq('role', 'STUDENT');
-      if (branch) q = q.eq('branch', branch);
-      if (query) q = q.ilike('full_name', `%${query}%`);
-
-      const { data } = await q.limit(50);
-      return (data || []).map((p: any) => ({
+      if (error) throw error;
+      return (Array.isArray(data) ? data : []).map((p: any) => ({
         id: p.id,
         email: p.email || '',
         fullName: p.full_name || '',
@@ -630,7 +693,7 @@ export class TeamService {
     if (studentId !== undefined) {
       const { error } = await supabase
         .from('team_invitations')
-        .delete()
+        .update({ status: 'CANCELLED' })
         .eq('team_id', teamIdOrId)
         .eq('student_id', studentId)
         .eq('status', 'PENDING');
@@ -638,7 +701,7 @@ export class TeamService {
     } else {
       const { error } = await supabase
         .from('team_invitations')
-        .delete()
+        .update({ status: 'CANCELLED' })
         .eq('id', teamIdOrId)
         .eq('status', 'PENDING');
       if (error) throw error;
@@ -650,6 +713,26 @@ export class TeamService {
   }
 
   static async sendInvitation(teamId: number, studentId: string): Promise<void> {
+    const { data: existing } = await supabase
+      .from('team_invitations')
+      .select('id, status')
+      .eq('team_id', teamId)
+      .eq('student_id', studentId)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (existing) {
+      if (existing.status === 'PENDING') return;
+      if (existing.status === 'REJECTED' || existing.status === 'CANCELLED' || existing.status === 'EXPIRED') {
+        const { error: updErr } = await supabase
+          .from('team_invitations')
+          .update({ status: 'PENDING' })
+          .eq('id', existing.id);
+        if (!updErr) return;
+      }
+    }
+
     const { error } = await supabase.from('team_invitations').insert({
       team_id: teamId,
       student_id: studentId,
@@ -664,11 +747,16 @@ export class TeamService {
 
   static async respondToInvitation(invitationId: number, accept: boolean): Promise<void> {
     const status = accept ? 'ACCEPTED' : 'REJECTED';
+    // Only update status because REVOKE UPDATE / GRANT UPDATE (status) applies to team_invitations
     const { error } = await supabase
       .from('team_invitations')
-      .update({ status, updated_at: new Date().toISOString() })
-      .eq('id', invitationId);
+      .update({ status })
+      .eq('id', invitationId)
+      .eq('status', 'PENDING');
     if (error) throw error;
+    fastCache.invalidate('my_team_');
+    fastCache.invalidate('roster_');
+    fastCache.invalidate('team_');
   }
 
   static async fetchJoinRequests(teamId: number, pendingOnly = false): Promise<JoinRequestModel[]> {
@@ -750,34 +838,29 @@ export class TeamService {
   }
 
   static async respondToJoinRequest(requestId: number, accept: boolean): Promise<void> {
-    const status = accept ? 'ACCEPTED' : 'REJECTED';
-
     const { data: req } = await supabase
       .from('join_requests')
       .select('student_id, team_id')
       .eq('id', requestId)
       .maybeSingle();
 
-    if (accept && req) {
-      try {
-        await supabase.rpc('accept_join_request', { p_request_id: requestId });
-      } catch (_) {}
+    if (accept) {
+      const { error: rpcError } = await supabase.rpc('accept_join_request', { p_request_id: requestId });
+      if (rpcError) throw rpcError;
 
-      try {
-        await supabase.from('team_members').upsert({
-          team_id: req.team_id,
-          user_id: req.student_id,
-        }, { onConflict: 'team_id,user_id' });
-      } catch (_) {}
-
-      fastCache.invalidate(`roster_${req.team_id}`);
-      fastCache.invalidate(`my_team_${req.student_id}`);
+      if (req) {
+        fastCache.invalidate(`roster_${req.team_id}`);
+        fastCache.invalidate(`my_team_${req.student_id}`);
+        fastCache.invalidate(`team_${req.team_id}`);
+      }
+      return;
     }
 
     const { error } = await supabase
       .from('join_requests')
-      .update({ status, updated_at: new Date().toISOString() })
-      .eq('id', requestId);
+      .update({ status: 'REJECTED' })
+      .eq('id', requestId)
+      .eq('status', 'PENDING');
     if (error) throw error;
   }
 
@@ -802,31 +885,12 @@ export class TeamService {
   static async listFacultyMentors(query = '', department = ''): Promise<ProfileModel[]> {
     const cacheKey = `faculty_mentors_${query.trim().toLowerCase()}_${department.trim().toLowerCase()}`;
     return fastCache.dedupe(cacheKey, async () => {
-      try {
-        const { data, error } = await supabase.rpc('list_faculty_mentors', {
-          p_query: query || null,
-          p_department: department || null,
-        });
-        if (!error && Array.isArray(data)) {
-          return data.map((p: any) => ({
-            id: p.id,
-            email: p.email || '',
-            fullName: p.full_name || '',
-            role: 'MENTOR',
-            department: p.department,
-            facultyCode: p.faculty_code,
-            skills: [],
-            interests: [],
-          }));
-        }
-      } catch (_) {}
-
-      let q = supabase.from('profiles').select('*').eq('role', 'MENTOR');
-      if (department) q = q.eq('department', department);
-      if (query) q = q.ilike('full_name', `%${query}%`);
-
-      const { data } = await q.limit(50);
-      return (data || []).map((p: any) => ({
+      const { data, error } = await supabase.rpc('list_faculty_mentors', {
+        p_query: query || null,
+        p_department: department || null,
+      });
+      if (error) throw error;
+      return (Array.isArray(data) ? data : []).map((p: any) => ({
         id: p.id,
         email: p.email || '',
         fullName: p.full_name || '',
@@ -873,7 +937,7 @@ export class TeamService {
   static async fetchTeamSentMentorRequests(teamId: number): Promise<MentorRequestModel[]> {
     const { data } = await supabase
       .from('mentor_requests')
-      .select('*, profiles:mentor_id(full_name)')
+      .select('*, profiles:mentor_id(full_name, department, faculty_code, email)')
       .eq('team_id', teamId)
       .order('created_at', { ascending: false });
 
@@ -881,7 +945,11 @@ export class TeamService {
       id: d.id,
       teamId: d.team_id,
       mentorId: d.mentor_id,
+      requestedBy: d.requested_by,
       mentorName: d.profiles?.full_name,
+      mentorDepartment: d.profiles?.department,
+      mentorFacultyCode: d.profiles?.faculty_code,
+      mentorEmail: d.profiles?.email,
       status: d.status,
       message: d.message,
       createdAt: d.created_at,
@@ -891,20 +959,48 @@ export class TeamService {
   static async fetchIncomingMentorRequests(mentorId: string): Promise<MentorRequestModel[]> {
     const { data } = await supabase
       .from('mentor_requests')
-      .select('*, teams(team_name)')
+      .select('*, teams(team_name, team_code, project_title, project_gist, theme, branch, mentor_id)')
       .eq('mentor_id', mentorId)
       .eq('status', 'PENDING')
       .order('created_at', { ascending: false });
 
-    return (data || []).map((d: any) => ({
-      id: d.id,
-      teamId: d.team_id,
-      mentorId: d.mentor_id,
-      teamName: d.teams?.team_name,
-      status: d.status,
-      message: d.message,
-      createdAt: d.created_at,
-    }));
+    const pendingRows = (data || []).filter((d: any) => !d.teams?.mentor_id);
+    const teamIds = pendingRows.map((d: any) => Number(d.team_id)).filter(Boolean);
+
+    let dirEntries: TeamDirectoryEntry[] = [];
+    let rosters: Record<number, ProfileModel[]> = {};
+    if (teamIds.length > 0) {
+      [dirEntries, rosters] = await Promise.all([
+        this.fetchTeamDirectory(200, 0).catch(() => []),
+        this.fetchBatchRosters(teamIds).catch(() => ({})),
+      ]);
+    }
+    const dirMap = new Map<number, TeamDirectoryEntry>();
+    for (const entry of dirEntries) dirMap.set(entry.team.id, entry);
+
+    return pendingRows.map((d: any) => {
+      const tid = Number(d.team_id);
+      const dir = dirMap.get(tid);
+      const roster = rosters[tid] || [];
+      return {
+        id: d.id,
+        teamId: tid,
+        mentorId: d.mentor_id,
+        requestedBy: d.requested_by,
+        teamName: d.teams?.team_name || dir?.team.teamName,
+        teamCode: d.teams?.team_code || dir?.team.teamCode,
+        projectTitle: d.teams?.project_title || dir?.team.projectTitle,
+        projectGist: d.teams?.project_gist || dir?.team.projectGist,
+        theme: d.teams?.theme || dir?.team.theme,
+        branch: d.teams?.branch || dir?.team.branch,
+        leaderName: dir?.leaderName,
+        leaderUsn: dir?.leaderUsn,
+        memberNames: roster.map((m) => m.fullName).filter(Boolean),
+        status: d.status,
+        message: d.message,
+        createdAt: d.created_at,
+      };
+    });
   }
 
   static async respondToMentorRequest(requestId: number, accept: boolean): Promise<void> {
@@ -914,40 +1010,39 @@ export class TeamService {
 
     const { error: rpcError } = await supabase.rpc('respond_to_mentor_request', {
       p_request_id: requestId,
-      p_verdict: accept ? 'ACCEPTED' : 'REJECTED',
+      p_accept: accept,
     });
 
     if (!rpcError) return;
 
-    if (
+    const isMissing =
       rpcError.code === 'PGRST202' ||
       rpcError.code === '42883' ||
-      rpcError.message?.includes('function') ||
-      rpcError.message?.includes('does not exist')
-    ) {
-      const { data: updated, error } = await supabase
-        .from('mentor_requests')
-        .update({
-          status: accept ? 'ACCEPTED' : 'REJECTED',
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', requestId)
-        .select('id');
+      rpcError.message?.includes('does not exist');
+    if (!isMissing) throw rpcError;
 
-      if (error) throw error;
-      if (!updated || updated.length === 0) {
-        throw new Error('Mentor request not found or already processed.');
-      }
-      return;
+    const { data: reqRow } = await supabase
+      .from('mentor_requests')
+      .select('team_id, mentor_id')
+      .eq('id', requestId)
+      .maybeSingle();
+
+    if (accept && reqRow?.team_id && reqRow?.mentor_id) {
+      await this.claimTeam({ teamId: reqRow.team_id, mentorId: reqRow.mentor_id });
     }
-
-    throw rpcError;
+    const { error } = await supabase
+      .from('mentor_requests')
+      .update({ status: accept ? 'ACCEPTED' : 'REJECTED', updated_at: new Date().toISOString() })
+      .eq('id', requestId);
+    if (error) throw error;
   }
 
   static async cancelMentorRequest(teamId: number, mentorId: string): Promise<void> {
+    fastCache.invalidate(`mentor_requests_${teamId}`);
+    fastCache.invalidate(`incoming_mentor_requests_${mentorId}`);
     const { error } = await supabase
       .from('mentor_requests')
-      .delete()
+      .update({ status: 'CANCELLED', updated_at: new Date().toISOString() })
       .eq('team_id', teamId)
       .eq('mentor_id', mentorId)
       .eq('status', 'PENDING');
@@ -1006,14 +1101,65 @@ export class TeamService {
   static async respondToLeadTransfer(requestId: number, accept: boolean): Promise<void> {
     const { error } = await supabase.rpc('respond_lead_transfer', {
       p_request_id: requestId,
-      p_verdict: accept ? 'ACCEPTED' : 'REJECTED',
+      p_accept: accept,
     });
+    if (error) throw error;
+    fastCache.invalidate('my_team_');
+    fastCache.invalidate('roster_');
+    fastCache.invalidate('team_');
+  }
+
+  static async cancelLeadTransfer(requestId: number): Promise<void> {
+    const { error } = await supabase
+      .from('lead_transfer_requests')
+      .update({ status: 'CANCELLED' })
+      .eq('id', requestId)
+      .eq('status', 'PENDING');
     if (error) throw error;
   }
 
   static async revertLeadToMember(): Promise<void> {
+    fastCache.invalidate('my_team_');
+    fastCache.invalidate('roster_');
+    fastCache.invalidate('team_');
     const { error } = await supabase.rpc('revert_lead_to_member');
     if (error) throw error;
+  }
+
+  static async fetchBatchTeamEvaluations(teamIds: number[]): Promise<Record<number, TeamEvaluation[]>> {
+    const out: Record<number, TeamEvaluation[]> = {};
+    if (teamIds.length === 0) return out;
+    for (const tid of teamIds) out[tid] = [];
+
+    const { data, error } = await supabase
+      .from('team_evaluations')
+      .select('*, evaluator:profiles!evaluator_id(full_name)')
+      .in('team_id', teamIds)
+      .order('created_at', { ascending: false });
+
+    if (error || !data) return out;
+
+    for (const d of data as any[]) {
+      const tid = Number(d.team_id);
+      const name = String(d.phase_name || '').trim();
+      if (!name || name.startsWith('__')) continue;
+      const defaultMax = name.includes('Phase 1') ? 40 : name.includes('Phase 2') ? 60 : name.includes('Phase 3') ? 100 : 50;
+      out[tid] = out[tid] || [];
+      out[tid].push({
+        id: d.id,
+        teamId: tid,
+        evaluatorId: d.evaluator_id,
+        evaluatorName: d.evaluator?.full_name,
+        phaseName: d.phase_name,
+        totalMarks: Number(d.total_marks || 0),
+        maxMarks: Number(d.max_marks || defaultMax),
+        memberMarks: d.member_marks || {},
+        rubricScores: d.rubric_scores || null,
+        remarks: d.remarks,
+        createdAt: d.created_at,
+      });
+    }
+    return out;
   }
 
   static async fetchTeamEvaluations(teamId: number): Promise<TeamEvaluation[]> {
@@ -1045,19 +1191,29 @@ export class TeamService {
           if (!name || name.startsWith('__')) return false;
           return true;
         })
-        .map((d: any) => ({
-          id: d.id,
-          teamId: d.team_id,
-          evaluatorId: d.evaluator_id,
-          evaluatorName: d.evaluator?.full_name,
-          phaseName: d.phase_name,
-          totalMarks: Number(d.total_marks || 0),
-          maxMarks: Number(d.max_marks || 50),
-          memberMarks: d.member_marks || {},
-          rubricScores: d.rubric_scores || null,
-          remarks: d.remarks,
-          createdAt: d.created_at,
-        }));
+        .map((d: any) => {
+          const phase = String(d.phase_name || '');
+          const defaultMax = phase.includes('Phase 1')
+            ? 40
+            : phase.includes('Phase 2')
+              ? 60
+              : phase.includes('Phase 3')
+                ? 100
+                : 50;
+          return {
+            id: d.id,
+            teamId: d.team_id,
+            evaluatorId: d.evaluator_id,
+            evaluatorName: d.evaluator?.full_name,
+            phaseName: d.phase_name,
+            totalMarks: Number(d.total_marks || 0),
+            maxMarks: Number(d.max_marks || defaultMax),
+            memberMarks: d.member_marks || {},
+            rubricScores: d.rubric_scores || null,
+            remarks: d.remarks,
+            createdAt: d.created_at,
+          };
+        });
     }, 20000);
   }
 
@@ -1157,8 +1313,51 @@ export class TeamService {
   }
 
   static async setMarksVisibilityForTeams(teamIds: number[], isVisible: boolean): Promise<void> {
+    if (teamIds.length === 0) return;
+    const user = (await supabase.auth.getUser()).data.user;
+    if (!user) throw new Error('Not signed in');
+
+    const { data: existingRows, error: findErr } = await supabase
+      .from('team_evaluations')
+      .select('id, team_id')
+      .in('team_id', teamIds)
+      .eq('phase_name', '__MARKS_VISIBILITY__');
+
+    if (findErr) throw findErr;
+
+    const existingTeamIds = new Set((existingRows || []).map((r: any) => Number(r.team_id)));
+    const existingIds = (existingRows || []).map((r: any) => r.id);
+
+    if (existingIds.length > 0) {
+      const { error: updErr } = await supabase
+        .from('team_evaluations')
+        .update({
+          total_marks: isVisible ? 1.0 : 0.0,
+          remarks: isVisible ? 'VISIBLE' : 'HIDDEN',
+          updated_at: new Date().toISOString(),
+        })
+        .in('id', existingIds);
+      if (updErr) throw updErr;
+    }
+
+    const missingTeamIds = teamIds.filter((tid) => !existingTeamIds.has(tid));
+    if (missingTeamIds.length > 0) {
+      const { error: insErr } = await supabase.from('team_evaluations').insert(
+        missingTeamIds.map((tid) => ({
+          team_id: tid,
+          evaluator_id: user.id,
+          phase_name: '__MARKS_VISIBILITY__',
+          total_marks: isVisible ? 1.0 : 0.0,
+          max_marks: 1.0,
+          remarks: isVisible ? 'VISIBLE' : 'HIDDEN',
+        }))
+      );
+      if (insErr) throw insErr;
+    }
+
     for (const tid of teamIds) {
-      await this.setMarksVisibility(tid, isVisible);
+      fastCache.invalidate(`evaluations_${tid}`);
+      fastCache.set(`marks_vis_${tid}`, isVisible, 25000);
     }
   }
 
@@ -1188,6 +1387,26 @@ export class TeamService {
     }, 20000);
   }
 
+  private static serializeTeamReportsPayload(reports: TeamReportModel[]): Array<{
+    slot: 'primary' | 'supplementary';
+    file_name: string;
+    storage_path: string;
+    file_size_bytes: number;
+    description: string;
+    uploaded_at: string;
+    uploaded_by: string;
+  }> {
+    return reports.map((r) => ({
+      slot: r.slot === 'supplementary' ? 'supplementary' : 'primary',
+      file_name: r.fileName,
+      storage_path: r.storagePath,
+      file_size_bytes: r.fileSizeBytes,
+      description: r.description,
+      uploaded_at: r.uploadedAt,
+      uploaded_by: r.uploadedBy,
+    }));
+  }
+
   static async uploadTeamReport(params: {
     teamId: number;
     slot: 'primary' | 'supplementary';
@@ -1195,6 +1414,9 @@ export class TeamService {
     description: string;
   }): Promise<TeamReportModel> {
     const { teamId, slot, file, description } = params;
+    if (slot !== 'primary' && slot !== 'supplementary') {
+      throw new Error('Invalid report slot.');
+    }
     const user = (await supabase.auth.getUser()).data.user;
     if (!user) throw new Error('Not authenticated');
 
@@ -1232,7 +1454,8 @@ export class TeamService {
     const oldReport = currentReports.find((r) => r.slot === slot);
 
     // QA-006 Fix: Upload new binary FIRST before deleting old file or updating DB
-    const safeFileName = file.name.replace(/[^A-Za-z0-9._-]/g, '_');
+    const baseName = file.name.replace(/\.pdf$/i, '').replace(/[^A-Za-z0-9_-]/g, '_');
+    const safeFileName = `${baseName || 'report'}.pdf`;
     const storagePath = `reports/team_${teamId}/${slot}_${Date.now()}_${safeFileName}`;
 
     const { error: uploadErr } = await supabase.storage.from(REPORTS_BUCKET).upload(storagePath, file, {
@@ -1248,7 +1471,7 @@ export class TeamService {
       fileSizeBytes: file.size,
       description: description.trim(),
       uploadedAt: new Date().toISOString(),
-      uploadedBy: user.email || user.id,
+      uploadedBy: user.id,
     };
 
     const updatedReports = [
@@ -1259,20 +1482,9 @@ export class TeamService {
     try {
       const { error: rpcErr } = await supabase.rpc('update_team_reports', {
         p_team_id: teamId,
-        p_reports: updatedReports,
+        p_reports: this.serializeTeamReportsPayload(updatedReports),
       });
-
-      if (rpcErr) {
-        const { data: updatedRows, error: updateErr } = await supabase
-          .from('teams')
-          .update({ reports: updatedReports, updated_at: new Date().toISOString() })
-          .eq('id', teamId)
-          .select('id');
-        if (updateErr) throw updateErr;
-        if (!updatedRows || updatedRows.length === 0) {
-          throw new Error('Failed to update team reports record.');
-        }
-      }
+      if (rpcErr) throw rpcErr;
     } catch (dbErr) {
       // Rollback: delete newly uploaded file to avoid orphaned storage if DB update failed
       await supabase.storage.from(REPORTS_BUCKET).remove([storagePath]).catch(() => {});
@@ -1322,23 +1534,12 @@ export class TeamService {
 
     const updatedReports = currentReports.filter((r) => r.slot !== slot);
 
-    // QA-006 Fix: Update database FIRST before deleting storage binary
+    // QA-006 Fix: Update database FIRST via validated RPC before deleting storage binary
     const { error: rpcErr } = await supabase.rpc('update_team_reports', {
       p_team_id: teamId,
-      p_reports: updatedReports,
+      p_reports: this.serializeTeamReportsPayload(updatedReports),
     });
-
-    if (rpcErr) {
-      const { data: updatedRows, error: updateErr } = await supabase
-        .from('teams')
-        .update({ reports: updatedReports, updated_at: new Date().toISOString() })
-        .eq('id', teamId)
-        .select('id');
-      if (updateErr) throw updateErr;
-      if (!updatedRows || updatedRows.length === 0) {
-        throw new Error('Failed to delete report: team record not found or unauthorized.');
-      }
-    }
+    if (rpcErr) throw rpcErr;
 
     // Only delete storage blob after database record update succeeded
     if (target.storagePath) {
@@ -1353,7 +1554,7 @@ export class TeamService {
     fastCache.invalidate(`my_team_${user.id}`);
   }
 
-  static async getReportSignedUrl(storagePath: string, seconds: number = 3600): Promise<string> {
+  static async getReportSignedUrl(storagePath: string, seconds: number = 120): Promise<string> {
     return StorageService.getReportSignedUrl(storagePath, seconds);
   }
 

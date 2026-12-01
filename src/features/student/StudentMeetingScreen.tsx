@@ -1,18 +1,15 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   Calendar,
   Clock,
-  CheckCircle,
-  AlertCircle,
-  FileText,
-  Plus,
+  CheckCircle2,
   XCircle,
-  ArrowRight,
-  ShieldCheck,
-  Check,
-  History,
+  AlertCircle,
+  Users,
+  Sparkles,
   Loader2,
+  RefreshCw,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
@@ -20,385 +17,588 @@ import { useToast } from '../../context/ToastContext';
 import { AppointmentService } from '../../services/appointment.service';
 import { supabase } from '../../services/supabase';
 import { AppointmentModel } from '../../types';
+import { formatUserError } from '../../utils/errorSanitizer';
+import { Modal } from '../../components/common/Modal';
 
-const HALF_HOUR_SLOTS = [
-  '08:30 AM', '09:00 AM', '09:30 AM', '10:00 AM', '10:30 AM',
-  '11:00 AM', '11:30 AM', '02:00 PM', '02:30 PM', '03:00 PM',
-  '03:30 PM', '04:00 PM', '04:30 PM', '05:00 PM'
+const DEFAULT_TIME_SLOTS = [
+  { label: '09:30 AM', hour: 9, minute: 30 },
+  { label: '10:30 AM', hour: 10, minute: 30 },
+  { label: '11:30 AM', hour: 11, minute: 30 },
+  { label: '02:00 PM', hour: 14, minute: 0 },
+  { label: '03:00 PM', hour: 15, minute: 0 },
+  { label: '04:00 PM', hour: 16, minute: 0 },
 ];
 
+const toLocalYyyyMmDd = (d: Date): string => {
+  const yr = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const dy = String(d.getDate()).padStart(2, '0');
+  return `${yr}-${mo}-${dy}`;
+};
+
+const formatSlotWindow = (isoString?: string | null): string => {
+  if (!isoString) return 'Slot pending';
+  const start = new Date(isoString);
+  if (Number.isNaN(start.getTime())) return 'Slot pending';
+  const end = new Date(start.getTime() + 30 * 60 * 1000);
+  const fmtDate = start.toLocaleDateString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+  const fmtStart = start.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const fmtEnd = end.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `${fmtDate} · ${fmtStart} – ${fmtEnd}`;
+};
+
 export const StudentMeetingScreen: React.FC = () => {
-  const { user, isLead } = useAuth();
-  const { team, mentor, refreshTeam } = useTeam();
+  const { user } = useAuth();
+  const { team, members, mentor } = useTeam();
   const { showToast } = useToast();
-  const navigate = useNavigate();
+  const isLeader = Boolean(team && user && team.leaderId === user.id);
 
   const [upcomingMeeting, setUpcomingMeeting] = useState<AppointmentModel | null>(null);
-  const [allMeetings, setAllMeetings] = useState<AppointmentModel[]>([]);
+  const [pastMeetings, setPastMeetings] = useState<AppointmentModel[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Availability voting
-  const [myVote, setMyVote] = useState<'available' | 'wont_come' | 'reschedule' | null>(() => {
-    return (localStorage.getItem('apt_member_vote') as any) || null;
-  });
-
-  // Slot picker & booking state
-  const [selectedSlot, setSelectedSlot] = useState('11:00 AM');
-  const [requestDate, setRequestDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [meetingType, setMeetingType] = useState('Milestone 2 Defense & Demo');
+  // Proposal form state
   const [agenda, setAgenda] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [selectedDateStr, setSelectedDateStr] = useState<string>(() => {
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    return toLocalYyyyMmDd(tomorrow);
+  });
+  const [selectedSlotLabel, setSelectedSlotLabel] = useState<string>(DEFAULT_TIME_SLOTS[0].label);
+  const [customTimeStr, setCustomTimeStr] = useState<string>('');
+  const [submitting, setSubmitting] = useState(false);
+  const [processingAction, setProcessingAction] = useState(false);
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
 
-  // Booked slots mock
-  const bookedSlots = new Set(['09:30 AM', '03:00 PM']);
+  // Lock booking while an active consultation's 30-minute window has not yet elapsed
+  const isActiveBookingLocked = useMemo(() => {
+    if (!upcomingMeeting) return false;
+    const slotIso = upcomingMeeting.confirmedSlot || upcomingMeeting.requestedSlot;
+    if (!slotIso) return true;
+    const startMs = new Date(slotIso).getTime();
+    if (Number.isNaN(startMs)) return true;
+    const endMs = startMs + 30 * 60 * 1000;
+    return Date.now() < endMs;
+  }, [upcomingMeeting]);
 
-  const loadAppointments = useCallback(async () => {
-    if (!team) return;
+  const dateBounds = useMemo(() => {
+    const now = new Date();
+    const minDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const maxDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3);
+    const options: { value: string; weekday: string; day: string; month: string }[] = [];
+    for (let offset = 1; offset <= 3; offset++) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+      options.push({
+        value: toLocalYyyyMmDd(d),
+        weekday: d.toLocaleDateString([], { weekday: 'short' }),
+        day: String(d.getDate()),
+        month: d.toLocaleDateString([], { month: 'short' }),
+      });
+    }
+    return {
+      minStr: toLocalYyyyMmDd(minDate),
+      maxStr: toLocalYyyyMmDd(maxDate),
+      options,
+    };
+  }, []);
+
+  const loadMeetings = useCallback(async () => {
+    if (!team) {
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
-      const [latest, all] = await Promise.all([
+      const [upcoming, all] = await Promise.all([
         AppointmentService.fetchUpcomingForTeam(team.id),
         AppointmentService.fetchAllForTeam(team.id),
       ]);
-      setUpcomingMeeting(latest);
-      setAllMeetings(all);
+      setUpcomingMeeting(upcoming);
+      setPastMeetings(
+        all.filter((a: AppointmentModel) => !upcoming || a.id !== upcoming.id)
+      );
     } catch (e) {
-      console.error('Error loading meetings:', e);
+      console.error('Error loading mentor meetings:', e);
     } finally {
       setLoading(false);
     }
   }, [team]);
 
   useEffect(() => {
-    loadAppointments();
+    loadMeetings();
 
     if (!team) return;
     const channel = supabase
       .channel(`realtime:student_appointments_${team.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'appointments', filter: `team_id=eq.${team.id}` }, () => {
-        loadAppointments();
-      })
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'appointments', filter: `team_id=eq.${team.id}` },
+        () => {
+          loadMeetings();
+        }
+      )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [team, loadAppointments]);
+  }, [team, loadMeetings]);
 
-  const handleVote = (vote: 'available' | 'wont_come' | 'reschedule') => {
-    setMyVote(vote);
-    localStorage.setItem('apt_member_vote', vote);
-    const labels = {
-      available: 'Available ✓',
-      wont_come: "Won't Come ✗",
-      reschedule: 'Prefer Reschedule ↺',
-    };
-    showToast(`Availability recorded: ${labels[vote]}`, 'info');
-  };
-
-  const handleRequestSubmit = async (e: React.FormEvent) => {
+  const handleRequestAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!team || !user) return;
+    if (isActiveBookingLocked) {
+      showToast('You already have an active consultation booked. You can book again once its scheduled time is up.', 'error');
+      return;
+    }
+    if (!isLeader) {
+      showToast('Only the Team Lead can request official mentor appointments.', 'error');
+      return;
+    }
+    if (!team.mentorId) {
+      showToast('No faculty mentor is allocated to your team yet.', 'error');
+      return;
+    }
     if (!agenda.trim()) {
-      showToast('Please provide an agenda for the consultation.', 'error');
+      showToast('Please enter a meeting agenda before submitting.', 'error');
       return;
     }
 
-    setIsSubmitting(true);
+    // Validate 3-day date window
+    if (selectedDateStr < dateBounds.minStr || selectedDateStr > dateBounds.maxStr) {
+      showToast('Appointments can only be requested within a 3-day advance window.', 'error');
+      return;
+    }
+
+    const [yr, mo, dy] = selectedDateStr.split('-').map(Number);
+    let hour = DEFAULT_TIME_SLOTS[0].hour;
+    let minute = DEFAULT_TIME_SLOTS[0].minute;
+
+    if (customTimeStr) {
+      const [hStr, mStr] = customTimeStr.split(':');
+      hour = Number(hStr);
+      minute = Number(mStr);
+    } else {
+      const preset = DEFAULT_TIME_SLOTS.find((s) => s.label === selectedSlotLabel);
+      if (preset) {
+        hour = preset.hour;
+        minute = preset.minute;
+      }
+    }
+
+    const slotLocal = new Date(yr, mo - 1, dy, hour, minute, 0, 0);
+    if (slotLocal.getTime() < Date.now() - 5 * 60 * 1000) {
+      showToast('Please choose a future date and time window.', 'error');
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      const combinedDateTime = new Date(`${requestDate}T11:00:00`).toISOString();
       await AppointmentService.request({
         teamId: team.id,
         requestedBy: user.id,
-        mentorId: team.mentorId || '00000000-0000-0000-0000-000000000001',
-        requestedSlot: combinedDateTime,
-        agenda: `[${selectedSlot} - ${meetingType}] ${agenda.trim()}`,
+        mentorId: team.mentorId,
+        requestedSlot: slotLocal.toISOString(),
+        agenda: agenda.trim(),
       });
-
-      showToast(`Slot ${selectedSlot} booked and request dispatched to mentor.`, 'success');
+      showToast('Appointment requested! Your faculty mentor has been notified.', 'success');
       setAgenda('');
-      await loadAppointments();
+      await loadMeetings();
     } catch (err: any) {
-      showToast(err?.message || 'Failed to request appointment.', 'error');
+      showToast(formatUserError(err, 'Could not submit appointment request.'), 'error');
     } finally {
-      setIsSubmitting(false);
+      setSubmitting(false);
     }
   };
 
-  const handleCancelMeeting = async (appointmentId: number) => {
-    if (!window.confirm('Are you sure you want to cancel this appointment request?')) return;
+  const handleAcceptReschedule = async () => {
+    if (!upcomingMeeting || !isLeader) return;
+    setProcessingAction(true);
     try {
-      await AppointmentService.cancel(appointmentId);
-      showToast('Appointment cancelled.', 'info');
-      loadAppointments();
+      await AppointmentService.acceptReschedule(upcomingMeeting.id);
+      showToast('Rescheduled slot accepted and confirmed!', 'success');
+      await loadMeetings();
     } catch (err: any) {
-      showToast(err?.message || 'Failed to cancel appointment.', 'error');
+      showToast(formatUserError(err, 'Failed to accept rescheduled slot.'), 'error');
+    } finally {
+      setProcessingAction(false);
     }
   };
+
+  const handleCancelAppointment = async () => {
+    if (!upcomingMeeting || !isLeader) return;
+    setProcessingAction(true);
+    try {
+      await AppointmentService.cancel(upcomingMeeting.id);
+      setCancelConfirmOpen(false);
+      showToast('Appointment request cancelled.', 'info');
+      await loadMeetings();
+    } catch (err: any) {
+      showToast(formatUserError(err, 'Could not cancel appointment.'), 'error');
+    } finally {
+      setProcessingAction(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="max-w-[1440px] mx-auto px-4 py-16 text-center text-slate-500">
+        <Loader2 className="w-7 h-7 animate-spin mx-auto text-[#1D63ED] mb-2" />
+        <p className="text-xs font-semibold">Loading mentor appointments...</p>
+      </div>
+    );
+  }
+
+  const mentorName = mentor
+    ? mentor.fullName.toLowerCase().startsWith('prof')
+      ? mentor.fullName
+      : `Prof. ${mentor.fullName}`
+    : team?.mentorId
+    ? 'Assigned Faculty Mentor'
+    : 'Not Yet Allocated';
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
-      {/* Top Header Card */}
-      <div className="surface-card p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {/* Header Card */}
+      <div className="surface-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-[10px] font-bold font-mono">
-              CONSULTATIONS
-            </span>
-            <h1 className="text-xl font-bold text-[#0A2540] tracking-tight">
-              Schedule Faculty Consultation
-            </h1>
-          </div>
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-[10px] font-bold font-mono mb-1">
+            MENTOR CONSULTATION WORKFLOW
+          </span>
+          <h1 className="text-xl font-bold text-[#0A2540] tracking-tight">
+            Mentor Meeting Scheduler
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Book 30-minute review slots with {mentor?.fullName || 'your assigned faculty mentor'}
+            Faculty Mentor: <strong className="text-[#0A2540]">{mentorName}</strong>
+            {mentor?.department ? ` · ${mentor.department}` : ''}
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => navigate('/student/ledger')}
-            className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors"
+            type="button"
+            onClick={loadMeetings}
+            className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5"
           >
-            Verified Ledger Logs →
+            <RefreshCw className="w-3.5 h-3.5" /> Refresh
           </button>
         </div>
       </div>
 
-      {/* 2-Column Desktop Grid (7 cols Slot Picker & Form / 5 cols Upcoming & History) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Column (7 of 12 cols): 30-Min Interactive Slot Picker & Booking Form */}
-        <div className="lg:col-span-7 surface-card p-5 space-y-5">
-          <div>
-            <h2 className="text-[14.5px] font-bold text-[#0A2540]">
-              Available 30-Minute Consultation Slots
-            </h2>
-            <p className="text-xs text-slate-500">
-              Select an open green slot for your upcoming milestone evaluation
-            </p>
+      {/* No Mentor Warning */}
+      {!team?.mentorId && (
+        <div className="p-4 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] flex items-center gap-3 text-xs font-semibold">
+          <AlertCircle className="w-4 h-4 shrink-0 text-[#D97706]" />
+          <span>
+            Your team does not have a Faculty Mentor assigned yet. Request a mentor from the Team Info screen before booking consultations.
+          </span>
+        </div>
+      )}
+
+      {/* Active / Upcoming Appointment Status */}
+      {upcomingMeeting ? (
+        <div className="surface-card p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold font-mono border ${
+                  upcomingMeeting.status === 'CONFIRMED'
+                    ? 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]'
+                    : upcomingMeeting.status === 'RESCHEDULED'
+                    ? 'bg-[#EFF6FF] text-[#1D63ED] border-[#BFDBFE]'
+                    : upcomingMeeting.status === 'IN_MEETING'
+                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                    : 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                }`}
+              >
+                {upcomingMeeting.status}
+              </span>
+              {upcomingMeeting.queuePosition != null && (
+                <span className="px-2 py-0.5 rounded bg-slate-100 text-[#0A2540] text-[11px] font-bold font-mono">
+                  Queue #{upcomingMeeting.queuePosition}
+                </span>
+              )}
+            </div>
+
+            <span className="text-xs font-semibold text-slate-500">
+              {formatSlotWindow(upcomingMeeting.confirmedSlot || upcomingMeeting.requestedSlot)}
+            </span>
           </div>
 
-          {/* Slots Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-            {HALF_HOUR_SLOTS.map((slot) => {
-              const isBooked = bookedSlots.has(slot);
-              const isSelected = selectedSlot === slot;
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+                <MessageSquare className="w-3.5 h-3.5 text-[#1D63ED]" /> Meeting Agenda
+              </div>
+              <p className="text-xs font-semibold text-[#0A2540] leading-relaxed">
+                {upcomingMeeting.agenda || 'Regular mentorship review'}
+              </p>
+              {upcomingMeeting.mentorNotes && (
+                <div className="mt-2 pt-2 border-t border-slate-200 text-xs text-[#0F4C81]">
+                  <strong>Mentor Notes:</strong> {upcomingMeeting.mentorNotes}
+                </div>
+              )}
+            </div>
 
-              return (
+            {/* Team Roster */}
+            <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-[#1D63ED]" /> Team Members
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {members.map((m) => (
+                  <span
+                    key={m.id}
+                    className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] text-[11px] font-semibold text-[#0A2540]"
+                  >
+                    {m.fullName}
+                    {m.id === team?.leaderId ? ' (Lead)' : ''}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {isLeader && (
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              {upcomingMeeting.status === 'RESCHEDULED' && (
                 <button
-                  key={slot}
                   type="button"
-                  disabled={isBooked}
-                  onClick={() => setSelectedSlot(slot)}
-                  className={`p-3 rounded-xl border text-left transition-all ${
-                    isSelected
-                      ? 'border-[#1D63ED] bg-[#EFF6FF] ring-2 ring-[#1D63ED]/20 shadow-2xs'
-                      : isBooked
-                      ? 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed opacity-60'
-                      : 'border-[#D6E4EE] bg-white hover:border-[#BFDBFE] hover:bg-slate-50/70 text-[#0A2540]'
-                  }`}
+                  disabled={processingAction}
+                  onClick={handleAcceptReschedule}
+                  className="h-8 px-4 rounded-lg bg-[#15803D] hover:bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
                 >
-                  <div className="text-xs font-mono font-bold">{slot}</div>
-                  <div className="mt-1">
-                    <span
-                      className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-bold font-mono ${
-                        isSelected
-                          ? 'bg-[#1D63ED] text-white'
-                          : isBooked
-                          ? 'bg-slate-200 text-slate-500'
-                          : 'bg-[#ECFDF5] text-[#15803D]'
-                      }`}
-                    >
-                      {isSelected ? 'Selected' : isBooked ? 'Booked' : 'Available'}
-                    </span>
-                  </div>
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Accept Rescheduled Slot
                 </button>
-              );
-            })}
+              )}
+              {(upcomingMeeting.status === 'REQUESTED' ||
+                (upcomingMeeting.status as string) === 'PENDING' ||
+                upcomingMeeting.status === 'CONFIRMED' ||
+                upcomingMeeting.status === 'RESCHEDULED') && (
+                <button
+                  type="button"
+                  disabled={processingAction}
+                  onClick={() => setCancelConfirmOpen(true)}
+                  className="h-8 px-3.5 rounded-lg border border-[#FECDD3] bg-white hover:bg-[#FFF1F2] text-[#BE123C] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  Cancel Request
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="surface-card p-6 text-center space-y-2">
+          <span className="inline-block px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold font-mono">
+            NO APPOINTMENT SCHEDULED
+          </span>
+          <h2 className="text-sm font-bold text-[#0A2540]">
+            No Active Mentor Meeting Booked
+          </h2>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            {isLeader
+              ? 'Use the proposal form below to request a 30-minute consultation slot within the next 3 days.'
+              : 'Your Team Lead can submit an official consultation slot request to your faculty mentor.'}
+          </p>
+        </div>
+      )}
+
+      {/* Stage 1 & 2 Proposal Form (Lead-only, hidden while an active booking's time is not yet up) */}
+      {!isActiveBookingLocked && (
+        <div className="surface-card p-5 space-y-4">
+          <div className="pb-2 border-b border-slate-100 flex items-center justify-between">
+            <div>
+              <h2 className="text-[14.5px] font-bold text-[#0A2540] flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-[#1D63ED]" />
+                Propose Consultation Slot (3-Day Window)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Appointments are scheduled within the upcoming 3 days and sent to your faculty mentor for review.
+              </p>
+            </div>
           </div>
 
-          {/* Booking Details Form */}
-          <form onSubmit={handleRequestSubmit} className="pt-4 border-t border-slate-100 space-y-3.5">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Consultation Details ({selectedSlot})
-            </h3>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {!isLeader ? (
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+              Only the Team Lead can submit official meeting requests to the faculty mentor.
+            </div>
+          ) : (
+            <form onSubmit={handleRequestAppointment} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Date</label>
-                <input
-                  type="date"
-                  value={requestDate}
-                  onChange={(e) => setRequestDate(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs text-[#0A2540] outline-none"
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Meeting Agenda *
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  value={agenda}
+                  onChange={(e) => setAgenda(e.target.value)}
+                  placeholder="e.g. Phase 2 architecture walkthrough & milestone verification..."
+                  className="w-full p-2.5 rounded-lg border border-[#D6E4EE] bg-white text-xs text-[#0A2540] outline-none focus:border-[#1D63ED]"
                 />
               </div>
 
+              {/* Date Picker (Strict 3-day window) */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
-                <select
-                  value={meetingType}
-                  onChange={(e) => setMeetingType(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs font-semibold text-[#0A2540] outline-none"
-                >
-                  <option value="Milestone 2 Defense & Demo">Milestone 2 Defense &amp; Demo</option>
-                  <option value="Synopsis Check">Synopsis Scope Review</option>
-                  <option value="Final CIE Viva">Final Comprehensive Defense</option>
-                  <option value="Remedial Guidance">Remedial Architecture Check</option>
-                </select>
-              </div>
-            </div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Select Date (Next 3 Days)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {dateBounds.options.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setSelectedDateStr(opt.value)}
+                      className={`px-3 py-2 rounded-lg border text-left transition-colors ${
+                        selectedDateStr === opt.value
+                          ? 'bg-[#EFF6FF] border-[#1D63ED] text-[#0F4C81]'
+                          : 'bg-white border-[#D6E4EE] text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-[10px] font-bold uppercase">{opt.weekday}</div>
+                      <div className="text-xs font-extrabold">
+                        {opt.day} {opt.month}
+                      </div>
+                    </button>
+                  ))}
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Agenda / Discussion Scope *
-              </label>
-              <textarea
-                rows={3}
-                value={agenda}
-                onChange={(e) => setAgenda(e.target.value)}
-                placeholder="e.g. Presenting live SHAP feature attribution demo on real-time packet captures..."
-                className="w-full p-2.5 rounded-lg border border-[#D6E4EE] bg-white text-xs text-[#0A2540] outline-none focus:border-[#1D63ED] leading-relaxed"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full h-9 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold shadow-xs transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
-            >
-              {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>Confirm Booking &amp; Notify Mentor</span>
-            </button>
-          </form>
-        </div>
-
-        {/* Right Column (5 of 12 cols): Confirmed Consultation & History */}
-        <div className="lg:col-span-5 space-y-5">
-          {/* Confirmed Consultation Card */}
-          <div className="surface-card p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-[14px] font-bold text-[#0A2540]">Active Consultation</h3>
-                <p className="text-xs text-slate-500">Upcoming milestone review with mentor</p>
-              </div>
-              <span
-                className={`px-2 py-0.5 rounded text-xs font-bold font-mono ${
-                  upcomingMeeting
-                    ? 'bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0]'
-                    : 'bg-slate-100 text-slate-500 border border-slate-200'
-                }`}
-              >
-                {upcomingMeeting ? `${upcomingMeeting.status} ✓` : 'None Scheduled'}
-              </span>
-            </div>
-
-            {upcomingMeeting ? (
-              <div className="p-3.5 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5]/50 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#0A2540]">
-                    {new Date(upcomingMeeting.confirmedSlot || upcomingMeeting.requestedSlot).toLocaleDateString([], {
-                      weekday: 'short',
-                      month: 'short',
-                      day: 'numeric',
-                      year: 'numeric',
-                    })} • {new Date(upcomingMeeting.confirmedSlot || upcomingMeeting.requestedSlot).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </span>
-                  <span className="text-[11px] font-mono font-semibold text-[#15803D]">
-                    {mentor?.department || 'CS Dept'}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-700 leading-snug">
-                  {upcomingMeeting.agenda || 'Milestone consultation with faculty mentor.'}
-                </p>
-              </div>
-            ) : (
-              <div className="p-4 rounded-xl border border-[#D6E4EE] bg-slate-50/50 text-center text-xs text-slate-500">
-                No active consultation scheduled. Pick a slot on the left to schedule a review.
-              </div>
-            )}
-
-            {/* Member Availability Poll (only shown when an active meeting exists) */}
-            {upcomingMeeting && (
-              <div className="pt-2 border-t border-slate-100 space-y-2">
-                <div className="text-xs font-semibold text-slate-700">Your Attendance Availability:</div>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleVote('available')}
-                    className={`py-1.5 px-2 rounded-lg text-xs font-semibold border transition-all text-center ${
-                      myVote === 'available'
-                        ? 'bg-[#15803D] text-white border-[#15803D] font-bold shadow-2xs'
-                        : 'bg-white text-slate-600 border-[#D6E4EE] hover:bg-slate-50'
-                    }`}
-                  >
-                    Available ✓
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleVote('wont_come')}
-                    className={`py-1.5 px-2 rounded-lg text-xs font-semibold border transition-all text-center ${
-                      myVote === 'wont_come'
-                        ? 'bg-[#BE123C] text-white border-[#BE123C] font-bold shadow-2xs'
-                        : 'bg-white text-slate-600 border-[#D6E4EE] hover:bg-slate-50'
-                    }`}
-                  >
-                    Can't Attend
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleVote('reschedule')}
-                    className={`py-1.5 px-2 rounded-lg text-xs font-semibold border transition-all text-center ${
-                      myVote === 'reschedule'
-                        ? 'bg-[#B45309] text-white border-[#B45309] font-bold shadow-2xs'
-                        : 'bg-white text-slate-600 border-[#D6E4EE] hover:bg-slate-50'
-                    }`}
-                  >
-                    Reschedule ↺
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Past Consultations History */}
-          <div className="surface-card p-5 space-y-3.5">
-            <h3 className="text-[14px] font-bold text-[#0A2540]">Past Consultation Logs</h3>
-            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-              {allMeetings.length === 0 ? (
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 text-center text-xs text-slate-400">
-                  No past consultation logs recorded yet.
-                </div>
-              ) : (
-                allMeetings.map((m) => (
-                  <div
-                    key={m.id}
-                    className="p-3 rounded-xl border border-[#D6E4EE] bg-white hover:bg-slate-50/70 transition-colors space-y-1 text-xs"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-[#0A2540]">{m.agenda || 'Consultation'}</span>
-                      <span className="px-1.5 py-0.2 rounded text-[10px] font-mono font-bold bg-[#ECFDF5] text-[#15803D]">
-                        {m.status}
-                      </span>
-                    </div>
-                    <div className="text-slate-500 font-mono text-[11px]">
-                      {new Date(m.confirmedSlot || m.requestedSlot).toLocaleDateString([], {
-                        month: 'short',
-                        day: 'numeric',
-                        year: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </div>
+                  <div className="flex items-center gap-1.5 ml-auto">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                    <input
+                      type="date"
+                      min={dateBounds.minStr}
+                      max={dateBounds.maxStr}
+                      value={selectedDateStr}
+                      onChange={(e) => setSelectedDateStr(e.target.value)}
+                      className="h-8 px-2.5 rounded-lg border border-[#D6E4EE] text-xs text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                    />
                   </div>
-                ))
-              )}
-            </div>
-          </div>
+                </div>
+              </div>
+
+              {/* Time Slot Selector */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Preferred 30-Minute Window
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {DEFAULT_TIME_SLOTS.map((slot) => {
+                    const active = !customTimeStr && selectedSlotLabel === slot.label;
+                    return (
+                      <button
+                        key={slot.label}
+                        type="button"
+                        onClick={() => {
+                          setCustomTimeStr('');
+                          setSelectedSlotLabel(slot.label);
+                        }}
+                        className={`h-8 px-3 rounded-lg border text-xs font-semibold transition-colors ${
+                          active
+                            ? 'bg-[#0F4C81] border-[#0F4C81] text-white'
+                            : 'bg-white border-[#D6E4EE] text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {slot.label}
+                      </button>
+                    );
+                  })}
+                  <div className="flex items-center gap-1.5 ml-auto">
+                    <Clock className="w-3.5 h-3.5 text-slate-400" />
+                    <input
+                      type="time"
+                      value={customTimeStr}
+                      onChange={(e) => setCustomTimeStr(e.target.value)}
+                      className="h-8 px-2.5 rounded-lg border border-[#D6E4EE] text-xs text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={submitting || !team?.mentorId}
+                  className="h-9 px-4 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Submit Appointment Request</span>
+                </button>
+              </div>
+            </form>
+          )}
         </div>
+      )}
+
+      {/* Past Booked Sessions Log */}
+      <div className="surface-card p-5 space-y-3">
+        <h2 className="text-[14.5px] font-bold text-[#0A2540]">
+          Past &amp; Historical Sessions ({pastMeetings.length})
+        </h2>
+        {pastMeetings.length === 0 ? (
+          <p className="text-xs text-slate-500">No historical meeting records yet.</p>
+        ) : (
+          <div className="space-y-2">
+            {pastMeetings.map((m) => (
+              <div
+                key={m.id}
+                className="p-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="text-xs font-bold text-[#0A2540]">
+                    {m.agenda || 'Mentorship Consultation'}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {formatSlotWindow(m.confirmedSlot || m.requestedSlot)}
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10.5px] font-bold font-mono text-slate-600 self-start sm:self-center">
+                  {m.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
+
+      {/* Cancel Confirmation Modal */}
+      <Modal
+        isOpen={cancelConfirmOpen}
+        onClose={() => !processingAction && setCancelConfirmOpen(false)}
+        title="Cancel Appointment Request"
+        maxWidth={420}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setCancelConfirmOpen(false)}
+              disabled={processingAction}
+              className="btn btn-sm"
+            >
+              Keep Request
+            </button>
+            <button
+              type="button"
+              onClick={handleCancelAppointment}
+              disabled={processingAction}
+              className="btn btn-danger btn-sm"
+            >
+              {processingAction ? 'Cancelling...' : 'Cancel Appointment'}
+            </button>
+          </>
+        }
+      >
+        <p className="text-xs text-slate-600 leading-relaxed">
+          Are you sure you want to cancel this mentor meeting request? You can propose a new slot afterwards.
+        </p>
+      </Modal>
     </div>
   );
 };

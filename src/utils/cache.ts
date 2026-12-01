@@ -134,11 +134,11 @@ class FastCacheManager {
   }
 
   /**
-   * Cache signed document URLs with safe 10-minute TTL (preserves 1-hour Supabase expiry).
+   * Cache signed document URLs with short 60-second TTL matching short-lived 120s URL expiry.
    */
   async dedupeSignedUrl(storagePath: string, fetcher: () => Promise<string>): Promise<string> {
     const key = `signed_url_${storagePath}`;
-    return this.dedupe(key, fetcher, 10 * 60 * 1000); // 10 minutes
+    return this.dedupe(key, fetcher, 60 * 1000); // 60 seconds
   }
 
   get size(): number {

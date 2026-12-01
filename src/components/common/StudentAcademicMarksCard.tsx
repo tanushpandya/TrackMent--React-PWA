@@ -13,10 +13,32 @@ interface StudentAcademicMarksCardProps {
 
 export const StudentAcademicMarksCard: React.FC<StudentAcademicMarksCardProps> = ({
   evaluations = [],
+  isMarksVisible = true,
   loading = false,
 }) => {
   const { user, profile } = useAuth();
   const [expandedEvId, setExpandedEvId] = useState<number | null>(null);
+
+  if (!loading && !isMarksVisible) {
+    return (
+      <div style={{ marginBottom: 20 }}>
+        <AppCard
+          title="Academic Evaluations & Milestone Marks"
+          subtitle="Continuous Internal Evaluation (CIE) status"
+        >
+          <div className="p-4 rounded-xl border border-[#D6E4EE] bg-slate-50/70 flex items-center gap-3 text-xs text-slate-600">
+            <Award className="w-5 h-5 text-slate-400 shrink-0" />
+            <div>
+              <div className="font-bold text-[#0A2540]">Marks Under Faculty Review</div>
+              <div className="text-slate-500 mt-0.5">
+                Evaluations are currently hidden until your faculty mentor releases marks to the team.
+              </div>
+            </div>
+          </div>
+        </AppCard>
+      </div>
+    );
+  }
 
   // 1. Filter out internal system records (e.g. __MARKS_VISIBILITY__)
   const cleanEvals = (evaluations || []).filter((e) => {
@@ -101,6 +123,24 @@ export const StudentAcademicMarksCard: React.FC<StudentAcademicMarksCardProps> =
   const cumulativePct =
     totalMax > 0 ? ((totalAwarded / totalMax) * 100).toFixed(1) : '0';
 
+  const resolveMemberRubricMap = (ev: TeamEvaluation): Record<string, any> | null => {
+    const raw = ev.rubricScores;
+    if (!raw || typeof raw !== 'object') return null;
+    const membersObj = (raw as any).members;
+    if (membersObj && typeof membersObj === 'object') {
+      if (user?.id && membersObj[user.id] && typeof membersObj[user.id] === 'object') {
+        return membersObj[user.id];
+      }
+      if (profile?.usn && membersObj[profile.usn] && typeof membersObj[profile.usn] === 'object') {
+        return membersObj[profile.usn];
+      }
+    }
+    if ((raw as any).criteria && typeof (raw as any).criteria === 'object') {
+      return (raw as any).criteria;
+    }
+    return raw;
+  };
+
   return (
     <div style={{ marginBottom: 20 }}>
       <AppCard
@@ -110,7 +150,11 @@ export const StudentAcademicMarksCard: React.FC<StudentAcademicMarksCardProps> =
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {items.map(({ ev, score, maxMarks }) => {
             const pct = maxMarks > 0 ? ((score / maxMarks) * 100).toFixed(0) : '0';
-            const hasRubrics = ev.rubricScores && Object.keys(ev.rubricScores).length > 0;
+            const resolvedRubric = resolveMemberRubricMap(ev);
+            const hasRubrics = Boolean(resolvedRubric && Object.keys(resolvedRubric).length > 0);
+            const isIndiv =
+              (user?.id && ev.memberMarks && ev.memberMarks[user.id] !== undefined) ||
+              (profile?.usn && ev.memberMarks && ev.memberMarks[profile.usn] !== undefined);
             const isExpanded = expandedEvId === ev.id;
             const phaseNum = LargestRemainderAllocator.resolvePhaseNumber(ev.phaseName);
             const criteria = LargestRemainderAllocator.getCriteriaForPhase(phaseNum);
@@ -138,12 +182,25 @@ export const StudentAcademicMarksCard: React.FC<StudentAcademicMarksCardProps> =
                   }}
                 >
                   <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ fontSize: 14, fontWeight: 800, color: '#102F48' }}>
                         {ev.phaseName}
                       </span>
                       <span className="badge badge-confirmed">
                         {score} / {maxMarks} Marks
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: '2px 7px',
+                          borderRadius: 6,
+                          background: isIndiv ? '#EFF6FF' : '#F1F5F9',
+                          color: isIndiv ? '#1D63ED' : '#475569',
+                          border: isIndiv ? '1px solid #BFDBFE' : '1px solid #CBD5E1',
+                        }}
+                      >
+                        {isIndiv ? 'Individual' : 'Cohort'}
                       </span>
                     </div>
                     <div style={{ fontSize: 11.5, color: '#7992A1', marginTop: 3 }}>
@@ -210,7 +267,11 @@ export const StudentAcademicMarksCard: React.FC<StudentAcademicMarksCardProps> =
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8 }}>
                       {criteria.map((c) => {
-                        const cScore = ev.rubricScores?.[c.key];
+                        const rawVal = resolvedRubric?.[c.key];
+                        const cScore =
+                          rawVal && typeof rawVal === 'object'
+                            ? Object.values(rawVal).reduce((acc: number, v: any) => acc + (Number(v) || 0), 0)
+                            : rawVal;
                         if (cScore === undefined) return null;
                         return (
                           <div

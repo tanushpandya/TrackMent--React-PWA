@@ -22,6 +22,7 @@ import { TeamService } from '../../services/team.service';
 import { ProfileModel, MentorRequestModel } from '../../types';
 import { AppCard } from '../../components/common/AppCard';
 import { Modal } from '../../components/common/Modal';
+import { ProfileViewSheet } from '../../components/common/ProfileViewSheet';
 import { MascotCompanionBanner } from '../../components/mascot/MascotCompanionBanner';
 
 const BRANCH_FILTERS = [
@@ -52,8 +53,9 @@ export const BrowseMentorsScreen: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedBranch, setSelectedBranch] = useState<string | null>(null);
 
-  // Send request modal
+  // Send request modal & profile preview
   const [targetMentor, setTargetMentor] = useState<ProfileModel | null>(null);
+  const [inspectMentor, setInspectMentor] = useState<ProfileModel | null>(null);
   const [requestMessage, setRequestMessage] = useState('');
   const [sending, setSending] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
@@ -473,9 +475,23 @@ export const BrowseMentorsScreen: React.FC = () => {
                           flexWrap: 'wrap',
                         }}
                       >
-                        <span style={{ fontSize: '15px', fontWeight: 700, color: 'var(--color-text-primary)' }}>
+                        <button
+                          type="button"
+                          onClick={() => setInspectMentor(mentorItem)}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            fontSize: '15px',
+                            fontWeight: 700,
+                            color: 'var(--color-text-primary)',
+                            cursor: 'pointer',
+                            textDecoration: 'underline',
+                            textDecorationColor: 'rgba(11, 77, 136, 0.25)',
+                          }}
+                        >
                           Prof. {mentorItem.fullName}
-                        </span>
+                        </button>
                         {mentorItem.facultyCode && (
                           <span
                             style={{
@@ -676,6 +692,12 @@ export const BrowseMentorsScreen: React.FC = () => {
             </div>
           )}
         </Modal>
+
+        <ProfileViewSheet
+          isOpen={Boolean(inspectMentor)}
+          onClose={() => setInspectMentor(null)}
+          profile={inspectMentor}
+        />
       </div>
     </div>
   );

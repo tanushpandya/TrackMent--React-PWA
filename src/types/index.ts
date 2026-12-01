@@ -13,6 +13,10 @@ export interface ProfileModel {
   interests: string[];
   department?: string;
   facultyCode?: string;
+  privacyAccepted?: boolean;
+  ageOrGuardianVerified?: boolean;
+  emailBroadcastsEnabled?: boolean;
+  directoryDiscoverable?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -60,6 +64,7 @@ export interface ContributionModel {
   links: string[];
   proofUrl?: string;
   status: ContributionStatus;
+  rejectionReason?: string;
   createdAt?: string;
   updatedAt?: string;
   files?: ContributionFile[];
@@ -192,7 +197,7 @@ export interface MilestoneModel {
 export interface TeamDeparture {
   id: number;
   teamId: number;
-  userId: string;
+  userId: string | null;
   fullName: string;
   usn?: string;
   contributionsRemoved: number;
@@ -244,11 +249,39 @@ export interface MentorRequestModel {
   id: number;
   teamId: number;
   mentorId: string;
+  requestedBy?: string;
   mentorName?: string;
+  mentorDepartment?: string;
+  mentorFacultyCode?: string;
+  mentorEmail?: string;
   teamName?: string;
-  status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
+  teamCode?: string;
+  projectTitle?: string;
+  projectGist?: string;
+  theme?: string;
+  branch?: string;
+  leaderName?: string;
+  leaderUsn?: string;
+  memberNames?: string[];
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
   message?: string;
   createdAt: string;
+}
+
+export type ContentReportReason =
+  | 'COPYRIGHT'
+  | 'PLAGIARISM'
+  | 'PRIVACY_PII'
+  | 'MALICIOUS_LINK'
+  | 'INAPPROPRIATE'
+  | 'OTHER';
+
+export interface ContentReportPayload {
+  teamId?: number | null;
+  targetType: 'CONTRIBUTION' | 'LINK' | 'TEAM_REPORT' | 'FEEDBACK';
+  targetRef: string;
+  reason: ContentReportReason;
+  details?: string;
 }
 
 export interface TeamDirectoryEntry {
@@ -266,3 +299,5 @@ export interface ProgressHistoryEntry {
   milestoneNote: string;
   recordedAt: string;
 }
+
+export * from './mentor-ai';

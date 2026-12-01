@@ -1,18 +1,31 @@
 import { supabase, STUDENT_DOMAIN, FACULTY_DOMAIN } from './supabase';
 import { ProfileModel, Role } from '../types';
 import { fastCache } from '../utils/cache';
+import { isRecentGoogleStepUpClaim, validateStrongPassword } from '../utils/auth-security';
+import { detectDetailedEmailRole, parseStudentEmail, DetailedEmailRole } from '../utils/emailRole';
 
 export class AuthService {
+  private static readonly PASSWORD_STEPUP_KEY = 'trackment_pw_stepup';
   static isAllowedEmail(email?: string | null): boolean {
     if (!email) return false;
     const lower = email.toLowerCase().trim();
     return lower.endsWith(`@${STUDENT_DOMAIN}`) || lower.endsWith(`@${FACULTY_DOMAIN}`);
   }
 
+  static detectDetailedEmailRole(email?: string | null): DetailedEmailRole {
+    return detectDetailedEmailRole(email);
+  }
+
+  static parseStudentEmail(email?: string | null) {
+    return parseStudentEmail(email);
+  }
+
   static detectEmailRole(email?: string | null): 'STUDENT' | 'MENTOR' {
+    const detailed = detectDetailedEmailRole(email);
+    if (detailed === 'MENTOR') return 'MENTOR';
+    if (detailed === 'STUDENT') return 'STUDENT';
     if (!email) return 'STUDENT';
     const local = email.split('@')[0].toLowerCase();
-    // QA-016 Fix: DB constraint enforce_profile_email_role specifies any digit in local part indicates a student
     return /\d/.test(local) ? 'STUDENT' : 'MENTOR';
   }
 
@@ -53,6 +66,7 @@ export class AuthService {
 
   static async signOut(): Promise<void> {
     fastCache.invalidate();
+    this.clearPasswordChangeVerification();
     if (typeof window !== 'undefined') {
       try {
         sessionStorage.clear();
@@ -121,6 +135,10 @@ export class AuthService {
         facultyCode: data.faculty_code,
         skills: data.skills || [],
         interests: data.interests || [],
+        privacyAccepted: Boolean(data.privacy_accepted_at || data.privacy_accepted),
+        ageOrGuardianVerified: data.age_or_guardian_verified !== false,
+        emailBroadcastsEnabled: data.email_broadcasts_enabled !== false,
+        directoryDiscoverable: data.directory_discoverable !== false,
         createdAt: data.created_at,
         updatedAt: data.updated_at,
       };
@@ -161,6 +179,10 @@ export class AuthService {
       interests: data.interests || [],
       department: data.department,
       facultyCode: data.faculty_code,
+      privacyAccepted: Boolean(data.privacy_accepted_at || data.privacy_accepted),
+      ageOrGuardianVerified: data.age_or_guardian_verified !== false,
+      emailBroadcastsEnabled: data.email_broadcasts_enabled !== false,
+      directoryDiscoverable: data.directory_discoverable !== false,
     };
   }
 
@@ -172,18 +194,57 @@ export class AuthService {
     semester?: number;
     skills: string[];
     interests: string[];
+    privacyAccepted?: boolean;
+    ageOrGuardianVerified?: boolean;
+    emailBroadcastsEnabled?: boolean;
+    directoryDiscoverable?: boolean;
   }): Promise<ProfileModel> {
-    const { data: res, error } = await supabase.rpc('upsert_student_profile', {
-      p_full_name: data.fullName,
-      p_usn: data.usn.toUpperCase().trim(),
+    const authUser = (await supabase.auth.getUser()).data.user;
+    if (!authUser?.id || !authUser.email || !this.isAllowedEmail(authUser.email)) {
+      throw new Error('Authenticated @rvce.edu.in account required.');
+    }
+
+    const cleanUsn = data.usn.toUpperCase().trim();
+    const cleanEmail = authUser.email.trim().toLowerCase();
+    const fullArgs13 = {
+      p_user_id: authUser.id,
+      p_email: cleanEmail,
+      p_full_name: data.fullName.trim(),
+      p_usn: cleanUsn,
       p_branch: data.branch,
       p_section: data.section || null,
       p_semester: data.semester || null,
       p_skills: data.skills,
       p_interests: data.interests,
-    });
+      p_privacy_accepted: data.privacyAccepted ?? true,
+      p_age_verified: data.ageOrGuardianVerified ?? true,
+      p_email_broadcasts_enabled: data.emailBroadcastsEnabled ?? true,
+      p_directory_discoverable: data.directoryDiscoverable ?? true,
+    };
+
+    let { data: res, error } = await supabase.rpc('upsert_student_profile', fullArgs13);
+
+    if (
+      error &&
+      (error.code === 'PGRST202' || error.code === '42883' || error.message?.includes('does not exist'))
+    ) {
+      const legacy9 = await supabase.rpc('upsert_student_profile', {
+        p_user_id: authUser.id,
+        p_email: cleanEmail,
+        p_full_name: data.fullName.trim(),
+        p_usn: cleanUsn,
+        p_branch: data.branch,
+        p_section: data.section || null,
+        p_semester: data.semester || null,
+        p_skills: data.skills,
+        p_interests: data.interests,
+      });
+      res = legacy9.data;
+      error = legacy9.error;
+    }
 
     if (!error && res) {
+      fastCache.invalidate(`profile_${authUser.id}`);
       return {
         id: res.id,
         email: res.email || '',
@@ -195,70 +256,57 @@ export class AuthService {
         semester: res.semester,
         skills: res.skills || [],
         interests: res.interests || [],
+        privacyAccepted: Boolean(res.privacy_accepted_at || data.privacyAccepted),
+        ageOrGuardianVerified: res.age_or_guardian_verified !== false,
+        emailBroadcastsEnabled: res.email_broadcasts_enabled !== false,
+        directoryDiscoverable: res.directory_discoverable !== false,
       };
     }
 
-    // QA-014 Fix: If RPC failed due to validation or permission, throw error!
-    // Only attempt direct upsert fallback if the RPC function does not exist in DB.
-    if (
-      error &&
-      (error.code === 'PGRST202' ||
-        error.code === '42883' ||
-        error.message?.includes('function') ||
-        error.message?.includes('does not exist'))
-    ) {
-      const user = (await supabase.auth.getUser()).data.user;
-      if (!user) throw new Error('Not authenticated');
-
-      const payload = {
-        id: user.id,
-        email: user.email!,
-        full_name: data.fullName,
-        role: 'STUDENT',
-        usn: data.usn.toUpperCase().trim(),
-        branch: data.branch,
-        section: data.section || null,
-        semester: data.semester || null,
-        skills: data.skills,
-        interests: data.interests,
-      };
-
-      const { data: inserted, error: insertErr } = await supabase
-        .from('profiles')
-        .upsert(payload)
-        .select()
-        .single();
-
-      if (insertErr) throw insertErr;
-      return {
-        id: inserted.id,
-        email: inserted.email || '',
-        fullName: inserted.full_name || data.fullName,
-        role: 'STUDENT',
-        usn: inserted.usn,
-        branch: inserted.branch,
-        section: inserted.section,
-        semester: inserted.semester,
-        skills: inserted.skills || [],
-        interests: inserted.interests || [],
-      };
-    }
-
-    throw error || new Error('Could not create student profile.');
+    throw error || new Error('Could not create student profile. Please ensure database migrations are applied.');
   }
 
   static async createFacultyProfile(data: {
     fullName: string;
     department: string;
     facultyCode: string;
+    privacyAccepted?: boolean;
+    emailBroadcastsEnabled?: boolean;
   }): Promise<ProfileModel> {
-    const { data: res, error } = await supabase.rpc('upsert_faculty_profile', {
-      p_full_name: data.fullName,
+    const authUser = (await supabase.auth.getUser()).data.user;
+    if (!authUser?.id || !authUser.email || !this.isAllowedEmail(authUser.email)) {
+      throw new Error('Authenticated @rvce.edu.in account required.');
+    }
+
+    const cleanCode = data.facultyCode.toUpperCase().trim();
+    const cleanEmail = authUser.email.trim().toLowerCase();
+    let { data: res, error } = await supabase.rpc('upsert_faculty_profile', {
+      p_user_id: authUser.id,
+      p_email: cleanEmail,
+      p_full_name: data.fullName.trim(),
       p_department: data.department,
-      p_faculty_code: data.facultyCode.toUpperCase().trim(),
+      p_faculty_code: cleanCode,
+      p_privacy_accepted: data.privacyAccepted ?? true,
+      p_email_broadcasts_enabled: data.emailBroadcastsEnabled ?? true,
     });
 
+    if (
+      error &&
+      (error.code === 'PGRST202' || error.code === '42883' || error.message?.includes('does not exist'))
+    ) {
+      const legacy5 = await supabase.rpc('upsert_faculty_profile', {
+        p_user_id: authUser.id,
+        p_email: cleanEmail,
+        p_full_name: data.fullName.trim(),
+        p_department: data.department,
+        p_faculty_code: cleanCode,
+      });
+      res = legacy5.data;
+      error = legacy5.error;
+    }
+
     if (!error && res) {
+      fastCache.invalidate(`profile_${authUser.id}`);
       return {
         id: res.id,
         email: res.email || '',
@@ -268,93 +316,225 @@ export class AuthService {
         facultyCode: res.faculty_code,
         skills: [],
         interests: [],
+        privacyAccepted: Boolean(res.privacy_accepted_at || data.privacyAccepted),
+        emailBroadcastsEnabled: res.email_broadcasts_enabled !== false,
       };
     }
 
-    // QA-014 Fix: Only fallback if RPC function does not exist
-    if (
-      error &&
-      (error.code === 'PGRST202' ||
-        error.code === '42883' ||
-        error.message?.includes('function') ||
-        error.message?.includes('does not exist'))
-    ) {
-      const user = (await supabase.auth.getUser()).data.user;
-      if (!user) throw new Error('Not authenticated');
-
-      const payload = {
-        id: user.id,
-        email: user.email!,
-        full_name: data.fullName,
-        role: 'MENTOR',
-        department: data.department,
-        faculty_code: data.facultyCode.toUpperCase().trim(),
-        skills: [],
-        interests: [],
-      };
-
-      const { data: inserted, error: insertErr } = await supabase
-        .from('profiles')
-        .upsert(payload)
-        .select()
-        .single();
-
-      if (insertErr) throw insertErr;
-      return {
-        id: inserted.id,
-        email: inserted.email || '',
-        fullName: inserted.full_name || data.fullName,
-        role: 'MENTOR',
-        department: inserted.department,
-        facultyCode: inserted.faculty_code,
-        skills: [],
-        interests: [],
-      };
-    }
-
-    throw error || new Error('Could not create faculty profile.');
+    throw error || new Error('Could not create faculty profile. Verified faculty registration is required.');
   }
 
   static async saveProfile(profile: Partial<ProfileModel> & { id: string }): Promise<ProfileModel> {
-    const isMentor = profile.role === 'MENTOR';
+    const existing = await this.loadProfile(profile.id);
+    const isMentor = (existing?.role || profile.role) === 'MENTOR';
+    const authUser = (await supabase.auth.getUser()).data.user;
+    const userEmail = (authUser?.email || profile.email || existing?.email || '').trim().toLowerCase();
 
     if (isMentor) {
+      const code = existing?.facultyCode || profile.facultyCode?.toUpperCase().trim() || '';
+      if (authUser?.id && userEmail && code) {
+        const { error: rpcErr } = await supabase.rpc('upsert_faculty_profile', {
+          p_user_id: profile.id,
+          p_email: userEmail,
+          p_full_name: (profile.fullName || existing?.fullName || '').trim(),
+          p_department: profile.department || existing?.department || 'RVCE',
+          p_faculty_code: code,
+          p_privacy_accepted: profile.privacyAccepted ?? existing?.privacyAccepted ?? true,
+          p_email_broadcasts_enabled:
+            profile.emailBroadcastsEnabled ?? existing?.emailBroadcastsEnabled ?? true,
+        });
+        if (!rpcErr) {
+          fastCache.invalidate(`profile_${profile.id}`);
+          const reloaded = await this.loadProfile(profile.id);
+          if (reloaded) return reloaded;
+        }
+      }
+
       const payload: Record<string, any> = {
-        full_name: profile.fullName,
+        full_name: profile.fullName?.trim(),
         department: profile.department,
       };
-      if (profile.facultyCode) payload.faculty_code = profile.facultyCode;
+      if (profile.emailBroadcastsEnabled !== undefined) {
+        payload.email_broadcasts_enabled = profile.emailBroadcastsEnabled;
+      }
+      if (!existing?.facultyCode && profile.facultyCode) {
+        payload.faculty_code = profile.facultyCode.toUpperCase().trim();
+      }
 
       const { error } = await supabase.from('profiles').update(payload).eq('id', profile.id);
       if (error) throw error;
     } else {
+      const usn = (existing?.usn || profile.usn || '').toUpperCase().trim();
+      if (authUser?.id && userEmail && usn) {
+        const { error: rpcErr } = await supabase.rpc('upsert_student_profile', {
+          p_user_id: profile.id,
+          p_email: userEmail,
+          p_full_name: (profile.fullName || existing?.fullName || '').trim(),
+          p_usn: usn,
+          p_branch: profile.branch || existing?.branch || 'CSE',
+          p_section: profile.section ?? existing?.section ?? null,
+          p_semester: profile.semester ?? existing?.semester ?? null,
+          p_skills: profile.skills ?? existing?.skills ?? [],
+          p_interests: profile.interests ?? existing?.interests ?? [],
+          p_privacy_accepted: profile.privacyAccepted ?? existing?.privacyAccepted ?? true,
+          p_age_verified: profile.ageOrGuardianVerified ?? existing?.ageOrGuardianVerified ?? true,
+          p_email_broadcasts_enabled:
+            profile.emailBroadcastsEnabled ?? existing?.emailBroadcastsEnabled ?? true,
+          p_directory_discoverable:
+            profile.directoryDiscoverable ?? existing?.directoryDiscoverable ?? true,
+        });
+        if (!rpcErr) {
+          fastCache.invalidate(`profile_${profile.id}`);
+          const reloaded = await this.loadProfile(profile.id);
+          if (reloaded) return reloaded;
+        }
+      }
+
       const payload: Record<string, any> = {
-        full_name: profile.fullName,
+        full_name: profile.fullName?.trim(),
         branch: profile.branch,
         section: profile.section,
         semester: profile.semester,
         skills: profile.skills,
         interests: profile.interests,
       };
-      if (profile.usn) payload.usn = profile.usn.toUpperCase().trim();
+      if (profile.emailBroadcastsEnabled !== undefined) {
+        payload.email_broadcasts_enabled = profile.emailBroadcastsEnabled;
+      }
+      if (profile.directoryDiscoverable !== undefined) {
+        payload.directory_discoverable = profile.directoryDiscoverable;
+      }
+      if (!existing?.usn && profile.usn) {
+        payload.usn = profile.usn.toUpperCase().trim();
+      }
 
       const { error } = await supabase.from('profiles').update(payload).eq('id', profile.id);
       if (error) throw error;
     }
 
+    fastCache.invalidate(`profile_${profile.id}`);
     const reloaded = await this.loadProfile(profile.id);
     if (!reloaded) throw new Error('Could not reload profile after update');
     return reloaded;
   }
 
+  static clearPasswordChangeVerification(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      sessionStorage.removeItem(this.PASSWORD_STEPUP_KEY);
+    } catch (_) {}
+  }
+
+  static async beginPasswordChangeVerification(userId: string): Promise<void> {
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.setItem(
+          this.PASSWORD_STEPUP_KEY,
+          JSON.stringify({ userId, requestedAt: Date.now() })
+        );
+      } catch (_) {}
+    }
+
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const redirectUrl = import.meta.env.VITE_APP_URL || origin;
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: redirectUrl,
+        queryParams: {
+          hd: STUDENT_DOMAIN,
+          prompt: 'select_account',
+        },
+      },
+    });
+    if (error) {
+      this.clearPasswordChangeVerification();
+      throw error;
+    }
+  }
+
+  static async isPasswordChangeAuthorized(expectedUserId?: string): Promise<boolean> {
+    if (typeof window === 'undefined') return false;
+    let raw: string | null = null;
+    try {
+      raw = sessionStorage.getItem(this.PASSWORD_STEPUP_KEY);
+    } catch (_) {
+      return false;
+    }
+    if (!raw) return false;
+
+    let marker: { userId?: string; requestedAt?: number };
+    try {
+      marker = JSON.parse(raw);
+    } catch (_) {
+      return false;
+    }
+
+    if (!marker.userId || typeof marker.requestedAt !== 'number') return false;
+    if (expectedUserId && marker.userId !== expectedUserId) return false;
+
+    const { data } = await supabase.auth.getSession();
+    const session = data.session;
+    if (!session?.access_token || !session.user?.id) return false;
+    if (session.user.id !== marker.userId) return false;
+
+    return isRecentGoogleStepUpClaim({
+      accessToken: session.access_token,
+      expectedUserId: session.user.id,
+      requestedAtMs: marker.requestedAt,
+    });
+  }
+
   static async updatePassword(newPassword: string): Promise<void> {
+    const policyError = validateStrongPassword(newPassword);
+    if (policyError) {
+      throw new Error(policyError);
+    }
+
+    const { data } = await supabase.auth.getSession();
+    const sessionUserId = data.session?.user?.id;
+    if (!sessionUserId) {
+      throw new Error('Not authenticated.');
+    }
+
+    const authorized = await this.isPasswordChangeAuthorized(sessionUserId);
+    if (!authorized) {
+      throw new Error('Please verify your identity with Google before setting or updating a password.');
+    }
+
     const { error } = await supabase.auth.updateUser({ password: newPassword });
     if (error) throw error;
+    this.clearPasswordChangeVerification();
+  }
+
+  static async exportPersonalData(): Promise<Record<string, any>> {
+    try {
+      const edgeRes = await supabase.functions.invoke('export-personal-data', { method: 'POST' });
+      if (!edgeRes.error && edgeRes.data && typeof edgeRes.data === 'object') {
+        return edgeRes.data as Record<string, any>;
+      }
+    } catch (_) {}
+
+    const { data, error } = await supabase.rpc('export_my_personal_data');
+    if (error) throw error;
+    if (data && typeof data === 'object') return data as Record<string, any>;
+    throw new Error('Unable to export personal data archive.');
   }
 
   static async deleteAccount(): Promise<void> {
-    const { error } = await supabase.rpc('delete_user');
-    if (error) throw error;
+    let deletedViaEdge = false;
+    try {
+      const edgeRes = await supabase.functions.invoke('delete-account', { method: 'POST' });
+      if (!edgeRes.error) {
+        deletedViaEdge = true;
+      }
+    } catch (_) {}
+
+    if (!deletedViaEdge) {
+      const { error } = await supabase.rpc('delete_user');
+      if (error) throw error;
+    }
+
     try {
       await this.signOut();
     } catch (_) {}

@@ -4,6 +4,7 @@ import { Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTeam } from '../context/TeamContext';
 import { AuthService } from '../services/auth.service';
+import { isMentorAiFeatureEnabled } from '../services/mentor-ai.service';
 import { AppShell } from '../components/layout/AppShell';
 import { ProtectedRoute } from '../components/layout/ProtectedRoute';
 import { RouteLoadingSpinner } from '../components/common/RouteLoadingSpinner';
@@ -39,6 +40,7 @@ const TeamInformationView = lazy(() => import('../features/mentor/TeamInformatio
 const SplitTriageScreen = lazy(() => import('../features/mentor/SplitTriageScreen').then(m => ({ default: m.SplitTriageScreen })));
 const QueueMonitorScreen = lazy(() => import('../features/mentor/QueueMonitorScreen').then(m => ({ default: m.QueueMonitorScreen })));
 const EntryLedgerScreen = lazy(() => import('../features/mentor/EntryLedgerScreen').then(m => ({ default: m.EntryLedgerScreen })));
+const MentorAiAssistantScreen = lazy(() => import('../features/mentor/MentorAiAssistantScreen').then(m => ({ default: m.MentorAiAssistantScreen })));
 
 // Team Formation screens
 const BeforeTeamScreen = lazy(() => import('../features/team-formation/BeforeTeamScreen').then(m => ({ default: m.BeforeTeamScreen })));
@@ -50,6 +52,8 @@ const TeamInvitationsModal = lazy(() => import('../features/team-formation/TeamI
 // Docs & Public Experience
 const HomeScreen = lazy(() => import('../features/home/HomeScreen').then(m => ({ default: m.HomeScreen })));
 const TermsScreen = lazy(() => import('../features/legal/TermsScreen').then(m => ({ default: m.TermsScreen })));
+const PrivacyPolicyScreen = lazy(() => import('../features/legal/PrivacyPolicyScreen').then(m => ({ default: m.PrivacyPolicyScreen })));
+const PublicAccountDeletionInfoScreen = lazy(() => import('../features/legal/PublicAccountDeletionInfoScreen').then(m => ({ default: m.PublicAccountDeletionInfoScreen })));
 const UserManualScreen = lazy(() => import('../features/docs/UserManualScreen').then(m => ({ default: m.UserManualScreen })));
 
 /** Root redirect helper based on role */
@@ -140,6 +144,22 @@ export const router = createBrowserRouter([
     element: (
       <Suspense fallback={<RouteLoadingSpinner />}>
         <TermsScreen />
+      </Suspense>
+    ),
+  },
+  {
+    path: '/privacy',
+    element: (
+      <Suspense fallback={<RouteLoadingSpinner />}>
+        <PrivacyPolicyScreen />
+      </Suspense>
+    ),
+  },
+  {
+    path: '/delete-account',
+    element: (
+      <Suspense fallback={<RouteLoadingSpinner />}>
+        <PublicAccountDeletionInfoScreen />
       </Suspense>
     ),
   },
@@ -252,6 +272,10 @@ export const router = createBrowserRouter([
             <BrowseStudentsScreen />
           </ProtectedRoute>
         ),
+      },
+      {
+        path: '/lead/recruit-students',
+        element: <Navigate to="/team-formation/browse-students?isRecruitingMode=true" replace />,
       },
       // ── Student Workspace ──
       {
@@ -439,6 +463,18 @@ export const router = createBrowserRouter([
         element: (
           <ProtectedRoute allowedRoles={['MENTOR']}>
             <EntryLedgerScreen />
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: '/mentor/ai-assistant',
+        element: (
+          <ProtectedRoute allowedRoles={['MENTOR']}>
+            {isMentorAiFeatureEnabled() ? (
+              <MentorAiAssistantScreen />
+            ) : (
+              <Navigate to="/mentor/dashboard" replace />
+            )}
           </ProtectedRoute>
         ),
       },

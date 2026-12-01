@@ -76,7 +76,79 @@ export const BeforeTeamScreen: React.FC = () => {
   const firstName = profile?.fullName ? profile.fullName.split(' ')[0] : 'Student';
 
   return (
-    <div style={{ minHeight: '100vh', padding: '36px 16px', display: 'flex', justifyContent: 'center' }}>
+    <div style={{ minHeight: '100vh', padding: '24px 16px 36px', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+      {/* Top Status & Notification Header */}
+      <div
+        style={{
+          width: '100%',
+          maxWidth: '480px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: '16px',
+        }}
+      >
+        <div style={{ fontSize: '15px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
+          Team Onboarding
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button
+            type="button"
+            onClick={() => navigate('/team-formation/invitations')}
+            style={{
+              position: 'relative',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '999px',
+              background: invitations.length > 0 ? '#EFF6FF' : 'white',
+              border: '1px solid var(--color-border)',
+              color: invitations.length > 0 ? 'var(--color-primary)' : 'var(--color-text-secondary)',
+              fontSize: '12px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            <Mail size={14} />
+            <span>Invites</span>
+            {invitations.length > 0 && (
+              <span
+                style={{
+                  background: '#BE123C',
+                  color: 'white',
+                  borderRadius: '999px',
+                  padding: '1px 6px',
+                  fontSize: '10px',
+                  fontWeight: 800,
+                }}
+              >
+                {invitations.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={loadInvitations}
+            title="Refresh invitations"
+            style={{
+              width: '32px',
+              height: '32px',
+              borderRadius: '50%',
+              background: 'white',
+              border: '1px solid var(--color-border)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              color: 'var(--color-text-secondary)',
+            }}
+          >
+            <RefreshCw size={14} className={loading ? 'spin' : ''} />
+          </button>
+        </div>
+      </div>
+
       <div style={{ width: '100%', maxWidth: '480px' }}>
         {/* Mascot Banner */}
         <div style={{ marginBottom: '20px' }}>

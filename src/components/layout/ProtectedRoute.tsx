@@ -4,6 +4,7 @@ import { AlertTriangle } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { AuthService } from '../../services/auth.service';
+import { isMentorAiFeatureEnabled } from '../../services/mentor-ai.service';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -95,6 +96,12 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
 
     // Role isolation: Mentors
     if (isMentor) {
+      if (
+        location.pathname.startsWith('/mentor/ai-assistant') &&
+        (profile.role !== 'MENTOR' || !isMentorAiFeatureEnabled())
+      ) {
+        return <Navigate to="/mentor/dashboard" replace />;
+      }
       const isAllowed =
         location.pathname.startsWith('/mentor/') ||
         location.pathname === '/profile/edit' ||
@@ -108,8 +115,8 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
     // QA-011 Fix: Unified lead role detection to prevent blank page redirect loop on lead routes
     const isLeadUser = isLead || (team && team.leaderId === profile.id) || profile.role === 'TEAM_LEAD';
 
-    // Students / Leads cannot access mentor screens
-    if (location.pathname.startsWith('/mentor/')) {
+    // Students / Leads cannot access mentor screens or any AI assistant route
+    if (location.pathname.startsWith('/mentor/') || location.pathname.includes('/ai-assistant')) {
       return <Navigate to={isLeadUser ? '/lead/dashboard' : '/student/dashboard'} replace />;
     }
 

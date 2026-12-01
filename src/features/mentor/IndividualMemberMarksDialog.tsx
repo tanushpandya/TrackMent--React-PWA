@@ -1,379 +1,548 @@
-import React, { useState } from 'react';
-import { Award, CheckCircle2, Loader2, User, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Award, CheckCircle2, Loader2, Lock } from 'lucide-react';
+import { useToast } from '../../context/ToastContext';
 import { TeamService } from '../../services/team.service';
-import { ProfileModel, TeamEvaluation, TeamModel } from '../../types';
 import { Modal } from '../../components/common/Modal';
-import { LargestRemainderAllocator } from '../../utils/largestRemainderAllocator';
+import { ProfileModel, TeamEvaluation } from '../../types';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 interface IndividualMemberMarksDialogProps {
   isOpen: boolean;
   onClose: () => void;
-  team: TeamModel;
+  teamId: number;
   member: ProfileModel;
-  evaluations: TeamEvaluation[];
-  onSaved: () => void;
+  members?: ProfileModel[];
+  evaluations?: TeamEvaluation[];
+  onSaved?: () => void;
 }
+
+const roundHalf = (n: number) => Math.round(n * 2) / 2;
+
+const allocateProportional = (total: number, weights: number[]): number[] => {
+  const maxSum = weights.reduce((a, b) => a + b, 0);
+  if (maxSum <= 0) return weights.map(() => 0);
+  const clamped = Math.max(0, Math.min(total, maxSum));
+  const raw = weights.map((w) => (clamped * w) / maxSum);
+  const floored = raw.map((v) => Math.floor(v));
+  let remainder = Math.round(clamped - floored.reduce((a, b) => a + b, 0));
+  const order = raw
+    .map((v, i) => ({ i, frac: v - floored[i] }))
+    .sort((a, b) => b.frac - a.frac);
+  for (const item of order) {
+    if (remainder <= 0) break;
+    if (floored[item.i] < weights[item.i]) {
+      floored[item.i] += 1;
+      remainder -= 1;
+    }
+  }
+  return floored;
+};
+
+const findEvalByPhase = (evals: TeamEvaluation[], phaseNum: 1 | 2 | 3): TeamEvaluation | undefined => {
+  return evals.find((e) => {
+    const name = (e.phaseName || '').toLowerCase();
+    if (phaseNum === 1) return name.includes('1') || name.includes('synopsis') || name.includes('arch');
+    if (phaseNum === 2) return name.includes('2') || name.includes('milestone');
+    return name.includes('3') || name.includes('final') || name.includes('defense') || name.includes('cie') || name.includes('viva');
+  });
+};
+
+const extractMemberCriteria = (memberId: string, ev?: TeamEvaluation): Record<string, any> => {
+  if (!ev?.rubricScores) return {};
+  const rs = ev.rubricScores as Record<string, any>;
+  if (rs.members && typeof rs.members === 'object' && rs.members[memberId]) {
+    return rs.members[memberId] as Record<string, any>;
+  }
+  if (rs.criteria && typeof rs.criteria === 'object') return rs.criteria;
+  return rs;
+};
 
 export const IndividualMemberMarksDialog: React.FC<IndividualMemberMarksDialogProps> = ({
   isOpen,
   onClose,
-  team,
+  teamId,
   member,
-  evaluations,
+  evaluations = [],
   onSaved,
 }) => {
-  const [phase1Marks, setPhase1Marks] = useState<string>('');
-  const [phase2Marks, setPhase2Marks] = useState<string>('');
-  const [phase3Marks, setPhase3Marks] = useState<string>('');
-  const [phase1Rubric, setPhase1Rubric] = useState<Record<string, number>>({});
-  const [phase2Rubric, setPhase2Rubric] = useState<Record<string, number>>({});
-  const [phase3Rubric, setPhase3Rubric] = useState<Record<string, number>>({});
-  const [expandedPhase, setExpandedPhase] = useState<number | null>(null);
-  const [remarks, setRemarks] = useState<string>('');
+  const { showToast } = useToast();
+
+  const p1Eval = useMemo(() => findEvalByPhase(evaluations, 1), [evaluations]);
+  const p2Eval = useMemo(() => findEvalByPhase(evaluations, 2), [evaluations]);
+  const p3Eval = useMemo(() => findEvalByPhase(evaluations, 3), [evaluations]);
+
+  // Phase 1
+  const [p1Max, setP1Max] = useState('40');
+  const [p1Total, setP1Total] = useState('');
+  const [p1Problem, setP1Problem] = useState('0');
+  const [p1Objectives, setP1Objectives] = useState('0');
+  const [p1Methodology, setP1Methodology] = useState('0');
+
+  // Phase 2
+  const [p2Max, setP2Max] = useState('60');
+  const [p2Total, setP2Total] = useState('');
+  const [p2Execution, setP2Execution] = useState('0');
+  const [p2Tools, setP2Tools] = useState('0');
+  const [p2Clarity, setP2Clarity] = useState('0');
+  const [p2Progress, setP2Progress] = useState('0');
+  const [p2Analysis, setP2Analysis] = useState('0');
+
+  // Phase 3
+  const [p3Max, setP3Max] = useState('100');
+  const [p3Total, setP3Total] = useState('');
+  const [p3Prototype, setP3Prototype] = useState('0');
+  const [p3Results, setP3Results] = useState('0');
+  const [p3Report, setP3Report] = useState('0');
+  const [p3Poster, setP3Poster] = useState('0');
+  const [p3Notable, setP3Notable] = useState('0');
+
+  const [remarks, setRemarks] = useState('');
+  const [activePhase, setActivePhase] = useState<1 | 2 | 3>(1);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleTotalChange = (phase: number, valStr: string) => {
-    setError(null);
-    const maxVal = phase === 1 ? 40 : phase === 2 ? 60 : 100;
-    const num = parseFloat(valStr);
+  useEffect(() => {
+    if (!isOpen) return;
 
-    if (phase === 1) {
-      setPhase1Marks(valStr);
-      if (!isNaN(num) && num >= 0 && num <= maxVal) {
-        setPhase1Rubric(LargestRemainderAllocator.allocate('Phase 1', num));
-      }
-    } else if (phase === 2) {
-      setPhase2Marks(valStr);
-      if (!isNaN(num) && num >= 0 && num <= maxVal) {
-        setPhase2Rubric(LargestRemainderAllocator.allocate('Phase 2', num));
-      }
-    } else {
-      setPhase3Marks(valStr);
-      if (!isNaN(num) && num >= 0 && num <= maxVal) {
-        setPhase3Rubric(LargestRemainderAllocator.allocate('Phase 3', num));
-      }
+    const getScore = (ev?: TeamEvaluation) => {
+      if (!ev) return '';
+      const memScore = ev.memberMarks?.[member.id];
+      const val = memScore ?? ev.totalMarks;
+      return val != null ? String(val) : '';
+    };
+
+    const c1 = extractMemberCriteria(member.id, p1Eval);
+    setP1Max(String(p1Eval?.maxMarks ?? 40));
+    setP1Total(getScore(p1Eval));
+    setP1Problem(String(c1['Problem Definition'] ?? c1.problem ?? 0));
+    setP1Objectives(String(c1['Objectives'] ?? c1.objectives ?? 0));
+    setP1Methodology(String(c1['Methodology'] ?? c1.methodology ?? 0));
+
+    const c2 = extractMemberCriteria(member.id, p2Eval);
+    setP2Max(String(p2Eval?.maxMarks ?? 60));
+    setP2Total(getScore(p2Eval));
+    setP2Execution(String(c2['Project Execution'] ?? c2.execution ?? 0));
+    setP2Tools(String(c2['Tools & Methodology'] ?? c2['Tools'] ?? c2.tools ?? 0));
+    setP2Clarity(String(c2['Partial Results - Clarity'] ?? c2.clarity ?? 0));
+    setP2Progress(String(c2['Partial Results - Progress'] ?? c2.progress ?? 0));
+    setP2Analysis(String(c2['Partial Results - Analysis'] ?? c2.analysis ?? 0));
+
+    const c3 = extractMemberCriteria(member.id, p3Eval);
+    setP3Max(String(p3Eval?.maxMarks ?? 100));
+    setP3Total(getScore(p3Eval));
+    setP3Prototype(String(c3['Working Prototype'] ?? c3.prototype ?? 0));
+    setP3Results(String(c3['Results & Discussion'] ?? c3.results ?? 0));
+    setP3Report(String(c3['Technical Report'] ?? c3.report ?? 0));
+    setP3Poster(String(c3['Poster Presentation'] ?? c3.poster ?? 0));
+    setP3Notable(String(c3['Notable Outcomes & Publications'] ?? c3.notable ?? 0));
+
+    setRemarks(p3Eval?.remarks || p2Eval?.remarks || p1Eval?.remarks || '');
+    setError(null);
+  }, [isOpen, member.id, p1Eval, p2Eval, p3Eval]);
+
+  const p1Unlocked = true;
+  const p2Unlocked = p1Total.trim() !== '' && Number(p1Total) >= 0;
+  const p3Unlocked = p2Unlocked && p2Total.trim() !== '' && Number(p2Total) >= 0;
+
+  const syncP1FromCriteria = (a: string, b: string, c: string) =>
+    setP1Total(String(roundHalf((Number(a) || 0) + (Number(b) || 0) + (Number(c) || 0))));
+
+  const syncP1FromTotal = (val: string) => {
+    setP1Total(val);
+    const num = Number(val);
+    if (!Number.isNaN(num) && val.trim() !== '') {
+      const [a, b, c] = allocateProportional(num, [20, 10, 10]);
+      setP1Problem(String(a));
+      setP1Objectives(String(b));
+      setP1Methodology(String(c));
     }
   };
 
-  const handleCriterionChange = (phase: number, key: string, valStr: string) => {
-    setError(null);
-    const num = parseFloat(valStr) || 0;
-    if (phase === 1) {
-      const next = { ...phase1Rubric, [key]: num };
-      setPhase1Rubric(next);
-      setPhase1Marks(LargestRemainderAllocator.calculateTotal(1, next).toString());
-    } else if (phase === 2) {
-      const next = { ...phase2Rubric, [key]: num };
-      setPhase2Rubric(next);
-      setPhase2Marks(LargestRemainderAllocator.calculateTotal(2, next).toString());
-    } else {
-      const next = { ...phase3Rubric, [key]: num };
-      setPhase3Rubric(next);
-      setPhase3Marks(LargestRemainderAllocator.calculateTotal(3, next).toString());
+  const syncP2FromCriteria = (ex: string, to: string, cl: string, pr: string, an: string) =>
+    setP2Total(String(roundHalf((Number(ex) || 0) + (Number(to) || 0) + (Number(cl) || 0) + (Number(pr) || 0) + (Number(an) || 0))));
+
+  const syncP2FromTotal = (val: string) => {
+    setP2Total(val);
+    const num = Number(val);
+    if (!Number.isNaN(num) && val.trim() !== '') {
+      const [ex, to, cl, pr, an] = allocateProportional(num, [30, 20, 4, 3, 3]);
+      setP2Execution(String(ex));
+      setP2Tools(String(to));
+      setP2Clarity(String(cl));
+      setP2Progress(String(pr));
+      setP2Analysis(String(an));
     }
   };
+
+  const syncP3FromCriteria = (pr: string, re: string, rp: string, po: string, no: string) =>
+    setP3Total(String(roundHalf((Number(pr) || 0) + (Number(re) || 0) + (Number(rp) || 0) + (Number(po) || 0) + (Number(no) || 0))));
+
+  const syncP3FromTotal = (val: string) => {
+    setP3Total(val);
+    const num = Number(val);
+    if (!Number.isNaN(num) && val.trim() !== '') {
+      const [pr, re, rp, po, no] = allocateProportional(num, [30, 20, 20, 10, 20]);
+      setP3Prototype(String(pr));
+      setP3Results(String(re));
+      setP3Report(String(rp));
+      setP3Poster(String(po));
+      setP3Notable(String(no));
+    }
+  };
+
+  const cumulativeEarned =
+    (Number(p1Total) || 0) + (Number(p2Total) || 0) + (Number(p3Total) || 0);
+  const cumulativeMax =
+    (Number(p1Max) || 40) + (Number(p2Max) || 60) + (Number(p3Max) || 100);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!phase1Marks && !phase2Marks && !phase3Marks) {
-      setError('Please enter marks for at least one phase.');
+    setError(null);
+
+    const p1Num = p1Total.trim() !== '' ? Number(p1Total) : null;
+    const p2Num = p2Total.trim() !== '' ? Number(p2Total) : null;
+    const p3Num = p3Total.trim() !== '' ? Number(p3Total) : null;
+    const m1 = Number(p1Max) || 40;
+    const m2 = Number(p2Max) || 60;
+    const m3 = Number(p3Max) || 100;
+
+    if (p1Num === null && p2Num === null && p3Num === null) {
+      setError('Please enter marks for at least Phase 1.');
+      return;
+    }
+    if (p1Num !== null && (p1Num < 0 || p1Num > m1)) {
+      setError(`Phase 1 marks must be between 0 and ${m1}.`);
+      return;
+    }
+    if (p2Num !== null && (!p2Unlocked || p2Num < 0 || p2Num > m2)) {
+      setError(`Phase 2 requires Phase 1 first and must be between 0 and ${m2}.`);
+      return;
+    }
+    if (p3Num !== null && (!p3Unlocked || p3Num < 0 || p3Num > m3)) {
+      setError(`Phase 3 requires Phase 2 first and must be between 0 and ${m3}.`);
       return;
     }
 
     setIsSaving(true);
-    setError(null);
-
     try {
-      if (phase1Marks) {
-        const val = parseFloat(phase1Marks);
-        if (val < 0 || val > 40) throw new Error('Phase 1 marks must be between 0 and 40.');
+      const savePhase = async (
+        phaseName: string,
+        score: number,
+        maxMarks: number,
+        criteriaObj: Record<string, number>,
+        existingEval?: TeamEvaluation
+      ) => {
+        // Merge onto existing memberMarks and rubricScores.members so teammates aren't overwritten
+        const mergedMemberMarks: Record<string, number> = {
+          ...(existingEval?.memberMarks || {}),
+          [member.id]: score,
+        };
+        const existingMembersRubric =
+          (existingEval?.rubricScores?.members as Record<string, any> | undefined) || {};
+        const mergedMembersRubric: Record<string, any> = {
+          ...existingMembersRubric,
+          [member.id]: criteriaObj,
+        };
+
         await TeamService.recordTeamEvaluation({
-          teamId: team.id,
-          phaseName: 'Phase 1',
-          totalMarks: val,
-          maxMarks: 40,
-          memberMarks: { [member.id]: val },
-          remarks: remarks.trim() || undefined,
-          rubricScores: Object.keys(phase1Rubric).length > 0 ? phase1Rubric : undefined,
+          teamId,
+          phaseName,
+          totalMarks: existingEval?.totalMarks ?? score,
+          maxMarks,
+          memberMarks: mergedMemberMarks,
+          remarks: remarks.trim() || existingEval?.remarks || undefined,
+          rubricScores: {
+            ...(existingEval?.rubricScores || {}),
+            members: mergedMembersRubric,
+          },
         });
-      }
-      if (phase2Marks) {
-        const val = parseFloat(phase2Marks);
-        if (val < 0 || val > 60) throw new Error('Phase 2 marks must be between 0 and 60.');
-        await TeamService.recordTeamEvaluation({
-          teamId: team.id,
-          phaseName: 'Phase 2',
-          totalMarks: val,
-          maxMarks: 60,
-          memberMarks: { [member.id]: val },
-          remarks: remarks.trim() || undefined,
-          rubricScores: Object.keys(phase2Rubric).length > 0 ? phase2Rubric : undefined,
-        });
-      }
-      if (phase3Marks) {
-        const val = parseFloat(phase3Marks);
-        if (val < 0 || val > 100) throw new Error('Phase 3 marks must be between 0 and 100.');
-        await TeamService.recordTeamEvaluation({
-          teamId: team.id,
-          phaseName: 'Phase 3',
-          totalMarks: val,
-          maxMarks: 100,
-          memberMarks: { [member.id]: val },
-          remarks: remarks.trim() || undefined,
-          rubricScores: Object.keys(phase3Rubric).length > 0 ? phase3Rubric : undefined,
-        });
+      };
+
+      if (p1Num !== null) {
+        await savePhase(
+          'Phase 1: Problem Synopsis & Architecture',
+          p1Num,
+          m1,
+          {
+            'Problem Definition': Number(p1Problem) || 0,
+            'Objectives': Number(p1Objectives) || 0,
+            'Methodology': Number(p1Methodology) || 0,
+          },
+          p1Eval
+        );
       }
 
-      onSaved();
+      if (p2Num !== null) {
+        await savePhase(
+          'Phase 2: Milestone & Execution Review',
+          p2Num,
+          m2,
+          {
+            'Project Execution': Number(p2Execution) || 0,
+            'Tools & Methodology': Number(p2Tools) || 0,
+            'Partial Results - Clarity': Number(p2Clarity) || 0,
+            'Partial Results - Progress': Number(p2Progress) || 0,
+            'Partial Results - Analysis': Number(p2Analysis) || 0,
+          },
+          p2Eval
+        );
+      }
+
+      if (p3Num !== null) {
+        await savePhase(
+          'Phase 3: Final Defense & Outcomes',
+          p3Num,
+          m3,
+          {
+            'Working Prototype': Number(p3Prototype) || 0,
+            'Results & Discussion': Number(p3Results) || 0,
+            'Technical Report': Number(p3Report) || 0,
+            'Poster Presentation': Number(p3Poster) || 0,
+            'Notable Outcomes & Publications': Number(p3Notable) || 0,
+          },
+          p3Eval
+        );
+      }
+
+      showToast(`Individual marks updated for ${member.fullName}!`, 'success');
+      if (onSaved) onSaved();
       onClose();
     } catch (err: any) {
-      setError(err?.message || 'Failed to record individual marks.');
+      setError(formatUserError(err, 'Could not save member marks.'));
     } finally {
       setIsSaving(false);
     }
   };
 
-  const renderPhaseCard = (
-    phaseNum: number,
-    phaseName: string,
-    maxM: number,
-    val: string,
-    rubric: Record<string, number>
-  ) => {
-    const isExpanded = expandedPhase === phaseNum;
-    const criteria = LargestRemainderAllocator.getCriteriaForPhase(phaseNum);
-
-    return (
-      <div
-        style={{
-          border: '1px solid var(--color-border)',
-          borderRadius: '10px',
-          padding: '12px',
-          background: 'var(--color-canvas)',
-          marginBottom: '10px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-          <div>
-            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-              {phaseName}
-            </div>
-            <div style={{ fontSize: '11px', color: '#64748b' }}>
-              RVCE Scale: Max {maxM} Marks
-            </div>
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={`Grade Student — ${member.fullName}`}
+      subtitle={`${member.usn || 'No USN'}${member.branch ? ` • ${member.branch}` : ''} • Individual Rubric Overrides`}
+      maxWidth={620}
+    >
+      <form onSubmit={handleSave} className="space-y-4">
+        <div className="p-3 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-bold text-[#0F4C81]">
+            <Award className="w-4 h-4 text-[#1D63ED]" />
+            <span>Cumulative Individual Score</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <input
-              type="number"
-              step="0.5"
-              min="0"
-              max={maxM}
-              value={val}
-              onChange={(e) => handleTotalChange(phaseNum, e.target.value)}
-              placeholder="0"
-              style={{
-                width: '70px',
-                padding: '6px 8px',
-                borderRadius: '6px',
-                border: '1.5px solid var(--color-border)',
-                fontSize: '13px',
-                fontWeight: 700,
-                textAlign: 'center',
-              }}
-            />
-            <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>/ {maxM}</span>
-            <button
-              type="button"
-              onClick={() => setExpandedPhase(isExpanded ? null : phaseNum)}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                cursor: 'pointer',
-                padding: '4px',
-                color: '#64748b',
-              }}
-              title="Toggle rubric breakdown"
-            >
-              {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-            </button>
-          </div>
+          <span className="font-mono text-sm font-extrabold text-[#1D63ED]">
+            {roundHalf(cumulativeEarned)} / {cumulativeMax}
+          </span>
         </div>
 
-        {isExpanded && (
-          <div style={{ marginTop: '10px', borderTop: '1px dashed #cbd5e1', paddingTop: '10px' }}>
-            <div style={{ fontSize: '11px', color: '#64748b', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <Sparkles size={12} color="#0284c7" />
-              <span>Criterion-level allocation (Hamilton-Hare):</span>
+        <div className="grid grid-cols-3 gap-2">
+          {[
+            { p: 1 as const, label: 'Phase 1 (40)', unlocked: p1Unlocked },
+            { p: 2 as const, label: 'Phase 2 (60)', unlocked: p2Unlocked },
+            { p: 3 as const, label: 'Phase 3 (100)', unlocked: p3Unlocked },
+          ].map(({ p, label, unlocked }) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => unlocked && setActivePhase(p)}
+              disabled={!unlocked}
+              className={`h-9 px-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                activePhase === p
+                  ? 'bg-[#0F4C81] text-white border-[#0F4C81]'
+                  : unlocked
+                  ? 'bg-white text-[#0A2540] border-[#D6E4EE] hover:bg-slate-50'
+                  : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+              }`}
+            >
+              {!unlocked && <Lock className="w-3 h-3" />}
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+
+        {activePhase === 1 && (
+          <div className="p-4 rounded-xl border border-[#D6E4EE] bg-[#F8FAFC] space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Phase 1 Marks</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  max={Number(p1Max) || 40}
+                  value={p1Total}
+                  onChange={(e) => syncP1FromTotal(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs font-bold text-[#0A2540]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Max Marks</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={p1Max}
+                  onChange={(e) => setP1Max(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs text-slate-700"
+                />
+              </div>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              {criteria.map((c) => (
-                <div
-                  key={c.key}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '6px 8px',
-                    borderRadius: '6px',
-                    background: 'white',
-                    border: '1px solid #e2e8f0',
-                  }}
-                >
-                  <span style={{ fontSize: '11.5px', color: '#334155', fontWeight: 500 }}>
-                    {c.label} ({c.maxMarks}M)
-                  </span>
+            <div className="space-y-2 pt-2 border-t border-slate-200">
+              {[
+                { label: 'Problem Definition (max 20)', val: p1Problem, max: 20, set: (v: string) => { setP1Problem(v); syncP1FromCriteria(v, p1Objectives, p1Methodology); } },
+                { label: 'Objectives (max 10)', val: p1Objectives, max: 10, set: (v: string) => { setP1Objectives(v); syncP1FromCriteria(p1Problem, v, p1Methodology); } },
+                { label: 'Methodology (max 10)', val: p1Methodology, max: 10, set: (v: string) => { setP1Methodology(v); syncP1FromCriteria(p1Problem, p1Objectives, v); } },
+              ].map((row) => (
+                <div key={row.label} className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-slate-700">{row.label}</span>
                   <input
                     type="number"
                     step="0.5"
-                    min="0"
-                    max={c.maxMarks}
-                    value={rubric[c.key] !== undefined ? rubric[c.key] : ''}
-                    onChange={(e) => handleCriterionChange(phaseNum, c.key, e.target.value)}
-                    style={{
-                      width: '50px',
-                      padding: '4px',
-                      borderRadius: '4px',
-                      border: '1px solid #cbd5e1',
-                      fontSize: '11.5px',
-                      textAlign: 'center',
-                      fontWeight: 600,
-                    }}
+                    min={0}
+                    max={row.max}
+                    value={row.val}
+                    onChange={(e) => row.set(e.target.value)}
+                    className="w-20 h-8 px-2 rounded-md border border-[#D6E4EE] bg-white text-xs font-mono text-right"
                   />
                 </div>
               ))}
             </div>
           </div>
         )}
-      </div>
-    );
-  };
 
-  return (
-    <Modal isOpen={isOpen} onClose={onClose} title={`Grade Member — ${member.fullName}`}>
-      <form onSubmit={handleSave}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            padding: '10px 14px',
-            background: 'var(--color-canvas)',
-            borderRadius: '8px',
-            border: '1px solid var(--color-border)',
-            marginBottom: '14px',
-          }}
-        >
-          <div
-            style={{
-              width: '32px',
-              height: '32px',
-              borderRadius: '50%',
-              background: 'var(--color-primary)',
-              color: 'white',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontWeight: 700,
-              fontSize: '13px',
-            }}
-          >
-            {member.fullName.charAt(0).toUpperCase()}
-          </div>
-          <div>
-            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-              {member.fullName}
+        {activePhase === 2 && (
+          <div className="p-4 rounded-xl border border-[#D6E4EE] bg-[#F8FAFC] space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Phase 2 Marks</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  max={Number(p2Max) || 60}
+                  value={p2Total}
+                  onChange={(e) => syncP2FromTotal(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs font-bold text-[#0A2540]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Max Marks</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={p2Max}
+                  onChange={(e) => setP2Max(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs text-slate-700"
+                />
+              </div>
             </div>
-            <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-              {member.usn ? `USN: ${member.usn} • ` : ''}{team.teamName}
+            <div className="space-y-2 pt-2 border-t border-slate-200">
+              {[
+                { label: 'Project Execution (max 30)', val: p2Execution, max: 30, set: (v: string) => { setP2Execution(v); syncP2FromCriteria(v, p2Tools, p2Clarity, p2Progress, p2Analysis); } },
+                { label: 'Tools & Methodology (max 20)', val: p2Tools, max: 20, set: (v: string) => { setP2Tools(v); syncP2FromCriteria(p2Execution, v, p2Clarity, p2Progress, p2Analysis); } },
+                { label: 'Partial Results — Clarity (max 4)', val: p2Clarity, max: 4, set: (v: string) => { setP2Clarity(v); syncP2FromCriteria(p2Execution, p2Tools, v, p2Progress, p2Analysis); } },
+                { label: 'Partial Results — Progress (max 3)', val: p2Progress, max: 3, set: (v: string) => { setP2Progress(v); syncP2FromCriteria(p2Execution, p2Tools, p2Clarity, v, p2Analysis); } },
+                { label: 'Partial Results — Analysis (max 3)', val: p2Analysis, max: 3, set: (v: string) => { setP2Analysis(v); syncP2FromCriteria(p2Execution, p2Tools, p2Clarity, p2Progress, v); } },
+              ].map((row) => (
+                <div key={row.label} className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-slate-700">{row.label}</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={0}
+                    max={row.max}
+                    value={row.val}
+                    onChange={(e) => row.set(e.target.value)}
+                    className="w-20 h-8 px-2 rounded-md border border-[#D6E4EE] bg-white text-xs font-mono text-right"
+                  />
+                </div>
+              ))}
             </div>
           </div>
-        </div>
+        )}
 
-        {/* Phase evaluations */}
-        <div style={{ marginBottom: '14px' }}>
-          {renderPhaseCard(1, 'Phase 1: Synopsis & Formulation', 40, phase1Marks, phase1Rubric)}
-          {renderPhaseCard(2, 'Phase 2: Milestone Review', 60, phase2Marks, phase2Rubric)}
-          {renderPhaseCard(3, 'Phase 3: Final Demo & Evaluation', 100, phase3Marks, phase3Rubric)}
-        </div>
+        {activePhase === 3 && (
+          <div className="p-4 rounded-xl border border-[#D6E4EE] bg-[#F8FAFC] space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Phase 3 Marks</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  max={Number(p3Max) || 100}
+                  value={p3Total}
+                  onChange={(e) => syncP3FromTotal(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs font-bold text-[#0A2540]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Max Marks</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={p3Max}
+                  onChange={(e) => setP3Max(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs text-slate-700"
+                />
+              </div>
+            </div>
+            <div className="space-y-2 pt-2 border-t border-slate-200">
+              {[
+                { label: 'Working Prototype (max 30)', val: p3Prototype, max: 30, set: (v: string) => { setP3Prototype(v); syncP3FromCriteria(v, p3Results, p3Report, p3Poster, p3Notable); } },
+                { label: 'Results & Discussion (max 20)', val: p3Results, max: 20, set: (v: string) => { setP3Results(v); syncP3FromCriteria(p3Prototype, v, p3Report, p3Poster, p3Notable); } },
+                { label: 'Technical Report (max 20)', val: p3Report, max: 20, set: (v: string) => { setP3Report(v); syncP3FromCriteria(p3Prototype, p3Results, v, p3Poster, p3Notable); } },
+                { label: 'Poster Presentation (max 10)', val: p3Poster, max: 10, set: (v: string) => { setP3Poster(v); syncP3FromCriteria(p3Prototype, p3Results, p3Report, v, p3Notable); } },
+                { label: 'Notable Outcomes & Publications (max 20)', val: p3Notable, max: 20, set: (v: string) => { setP3Notable(v); syncP3FromCriteria(p3Prototype, p3Results, p3Report, p3Poster, v); } },
+              ].map((row) => (
+                <div key={row.label} className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-slate-700">{row.label}</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={0}
+                    max={row.max}
+                    value={row.val}
+                    onChange={(e) => row.set(e.target.value)}
+                    className="w-20 h-8 px-2 rounded-md border border-[#D6E4EE] bg-white text-xs font-mono text-right"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
-        {/* Remarks */}
-        <div style={{ marginBottom: '16px' }}>
-          <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 700, color: 'var(--color-text-primary)', marginBottom: '4px' }}>
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
             Remarks / Feedback (Optional)
           </label>
           <textarea
             rows={2}
             value={remarks}
             onChange={(e) => setRemarks(e.target.value)}
-            placeholder="e.g. Excellent domain knowledge and exemplary code quality."
-            style={{
-              width: '100%',
-              padding: '10px 12px',
-              borderRadius: '8px',
-              border: '1.5px solid var(--color-border)',
-              fontSize: '13px',
-              color: 'var(--color-text-primary)',
-              fontFamily: 'inherit',
-              outline: 'none',
-            }}
+            placeholder="e.g. Excellent domain knowledge and clean backend execution."
+            className="w-full p-2.5 rounded-lg border border-[#D6E4EE] text-xs text-[#0A2540] outline-none focus:border-[#1D63ED]"
           />
         </div>
 
         {error && (
-          <div
-            style={{
-              padding: '8px 12px',
-              borderRadius: '8px',
-              background: 'rgba(179, 79, 92, 0.08)',
-              border: '1px solid var(--color-danger)',
-              color: 'var(--color-danger)',
-              fontSize: '12.5px',
-              fontWeight: 600,
-              marginBottom: '14px',
-            }}
-          >
+          <div className="p-2.5 rounded-lg bg-[#FFF1F2] border border-[#FECDD3] text-xs font-semibold text-[#BE123C]">
             {error}
           </div>
         )}
 
-        {/* Actions */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+        <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
           <button
             type="button"
             onClick={onClose}
-            style={{
-              padding: '10px',
-              borderRadius: '8px',
-              background: 'transparent',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text-secondary)',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
+            className="h-9 px-4 rounded-lg border border-[#D6E4EE] bg-white text-xs font-semibold text-slate-600"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={isSaving}
-            style={{
-              padding: '10px',
-              borderRadius: '8px',
-              background: 'var(--color-primary)',
-              color: 'white',
-              border: 'none',
-              fontWeight: 700,
-              cursor: isSaving ? 'not-allowed' : 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '6px',
-              boxShadow: '0 3px 0 #07335c',
-            }}
+            className="h-9 px-4 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
           >
-            {isSaving ? <Loader2 size={16} className="spin" /> : <CheckCircle2 size={16} />}
-            Save Marks
+            {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+            <span>Save Individual Marks</span>
           </button>
         </div>
       </form>

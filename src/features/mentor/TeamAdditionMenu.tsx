@@ -20,6 +20,8 @@ import { TeamService } from '../../services/team.service';
 import { TeamDirectoryEntry, TeamModel } from '../../types';
 import { AppCard } from '../../components/common/AppCard';
 import { Modal } from '../../components/common/Modal';
+import { TeamInspectionSheet } from '../../components/mentor/TeamInspectionSheet';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 type FilterType = 'available' | 'all' | 'mine';
 
@@ -37,8 +39,9 @@ export const TeamAdditionMenu: React.FC = () => {
   const [teamCodeInput, setTeamCodeInput] = useState('');
   const [claimingByCode, setClaimingByCode] = useState(false);
 
-  // Claim Confirmation Modal
+  // Claim Confirmation Modal & Team Inspection Sheet
   const [confirmEntry, setConfirmEntry] = useState<TeamDirectoryEntry | null>(null);
+  const [inspectEntry, setInspectEntry] = useState<TeamDirectoryEntry | null>(null);
   const [isClaiming, setIsClaiming] = useState(false);
 
   const loadDirectory = useCallback(async () => {
@@ -100,7 +103,7 @@ export const TeamAdditionMenu: React.FC = () => {
         showToast('Could not claim team. It may already have a mentor.', 'error');
       }
     } catch (err: any) {
-      showToast(err?.message || 'Could not claim team.', 'error');
+      showToast(formatUserError(err, 'Could not claim team.'), 'error');
     } finally {
       setIsClaiming(false);
     }
@@ -438,12 +441,32 @@ export const TeamAdditionMenu: React.FC = () => {
                       </div>
                     </div>
 
-                    <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => setInspectEntry(entry)}
+                        style={{
+                          padding: '7px 12px',
+                          background: 'white',
+                          color: 'var(--color-primary)',
+                          border: '1px solid var(--color-border)',
+                          borderRadius: '8px',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Inspect Roster
+                      </button>
+
                       {isMine ? (
-                        <span
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/mentor/team-info?teamId=${team.id}`)}
                           style={{
-                            background: 'rgba(50, 143, 129, 0.12)',
+                            background: 'rgba(50, 143, 129, 0.14)',
                             color: 'var(--color-confirmed)',
+                            border: '1px solid rgba(50, 143, 129, 0.35)',
                             padding: '6px 12px',
                             borderRadius: '8px',
                             fontSize: '12.5px',
@@ -451,11 +474,12 @@ export const TeamAdditionMenu: React.FC = () => {
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: '4px',
+                            cursor: 'pointer',
                           }}
                         >
                           <CheckCircle2 size={14} />
-                          My Team
-                        </span>
+                          View Team Info →
+                        </button>
                       ) : isOtherClaimed ? (
                         <span
                           style={{
@@ -580,6 +604,19 @@ export const TeamAdditionMenu: React.FC = () => {
             </div>
           )}
         </Modal>
+
+        <TeamInspectionSheet
+          isOpen={Boolean(inspectEntry)}
+          onClose={() => setInspectEntry(null)}
+          entry={inspectEntry}
+          currentMentorId={myId}
+          isClaiming={isClaiming}
+          onClaim={(entry) => {
+            setInspectEntry(null);
+            setConfirmEntry(entry);
+          }}
+          onOpenWorkspace={(tid) => navigate(`/mentor/team-info?teamId=${tid}`)}
+        />
       </div>
     </div>
   );

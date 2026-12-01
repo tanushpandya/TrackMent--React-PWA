@@ -210,31 +210,53 @@ export const BrowseTeamsScreen: React.FC = () => {
           )}
         </div>
 
-        {/* Theme Filters */}
-        <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '4px' }}>
-          {THEME_FILTERS.map((th) => {
-            const isSelected = selectedTheme === th;
-            return (
-              <button
-                key={th}
-                onClick={() => setSelectedTheme(th)}
-                style={{
-                  padding: '6px 14px',
-                  borderRadius: '999px',
-                  border: '1px solid',
-                  borderColor: isSelected ? 'var(--color-primary)' : 'var(--color-border)',
-                  background: isSelected ? 'rgba(11, 77, 136, 0.12)' : 'white',
-                  color: isSelected ? 'var(--color-primary)' : 'var(--color-text-primary)',
-                  fontSize: '12px',
-                  fontWeight: isSelected ? 700 : 500,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {th}
-              </button>
-            );
-          })}
+        {/* Theme Filters & Sort */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '4px', flex: 1 }}>
+            {THEME_FILTERS.map((th) => {
+              const isSelected = selectedTheme === th;
+              return (
+                <button
+                  key={th}
+                  onClick={() => setSelectedTheme(th)}
+                  style={{
+                    padding: '6px 14px',
+                    borderRadius: '999px',
+                    border: '1px solid',
+                    borderColor: isSelected ? 'var(--color-primary)' : 'var(--color-border)',
+                    background: isSelected ? 'rgba(11, 77, 136, 0.12)' : 'white',
+                    color: isSelected ? 'var(--color-primary)' : 'var(--color-text-primary)',
+                    fontSize: '12px',
+                    fontWeight: isSelected ? 700 : 500,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {th}
+                </button>
+              );
+            })}
+          </div>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as 'recent' | 'name')}
+            aria-label="Sort teams"
+            style={{
+              height: '32px',
+              padding: '0 10px',
+              borderRadius: '8px',
+              border: '1px solid var(--color-border)',
+              background: 'white',
+              fontSize: '12px',
+              fontWeight: 600,
+              color: 'var(--color-text-primary)',
+              outline: 'none',
+            }}
+          >
+            <option value="recent">Sort: Newest First</option>
+            <option value="name">Sort: Team Name (A-Z)</option>
+          </select>
         </div>
       </AppCard>
 

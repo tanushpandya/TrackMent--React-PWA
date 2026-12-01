@@ -3,30 +3,31 @@ import { useNavigate } from 'react-router-dom';
 import {
   Copy,
   Check,
-  Users,
   Award,
-  Edit3,
   UserMinus,
   ArrowRightLeft,
-  LogOut,
-  AlertTriangle,
-  FileText,
-  Download,
-  Eye,
-  Plus,
-  ChevronDown,
-  ChevronUp,
+  ShieldCheck,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
 import { TeamService } from '../../services/team.service';
-import { TeamDeparture, TeamEvaluation } from '../../types';
+import {
+  LeadTransferRequestModel,
+  MentorRequestModel,
+  ProfileModel,
+  TeamDeparture,
+  TeamEvaluation,
+} from '../../types';
 import { ObjectivesChecklistWidget } from '../../components/dashboard/ObjectivesChecklistWidget';
+import { TeamReportSubmissionCard } from '../../components/common/TeamReportSubmissionCard';
 import { DepartedMembersSection } from '../../components/common/DepartedMembersSection';
+import { ProfileViewSheet } from '../../components/common/ProfileViewSheet';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 export const TeamInfoScreen: React.FC = () => {
-  const { user, profile, isLead } = useAuth();
+  const { user, profile, isLead, refreshProfile } = useAuth();
   const { team, members, mentor, refreshTeam } = useTeam();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -35,29 +36,40 @@ export const TeamInfoScreen: React.FC = () => {
   const [departures, setDepartures] = useState<TeamDeparture[]>([]);
   const [evaluations, setEvaluations] = useState<TeamEvaluation[]>([]);
   const [isMarksVisible, setIsMarksVisible] = useState<boolean>(true);
+  const [outgoingTransfer, setOutgoingTransfer] = useState<LeadTransferRequestModel | null>(null);
+  const [sentMentorRequests, setSentMentorRequests] = useState<MentorRequestModel[]>([]);
 
   // Inline team name edit state
   const [isEditingName, setIsEditingName] = useState(false);
   const [teamNameDraft, setTeamNameDraft] = useState('');
 
-  // Edit Abstract modal state
-  const [isEditAbstractOpen, setIsEditAbstractOpen] = useState(false);
+  // Edit Project Info modal state
+  const [isEditProjectOpen, setIsEditProjectOpen] = useState(false);
+  const [projectTitleDraft, setProjectTitleDraft] = useState('');
+  const [projectThemeDraft, setProjectThemeDraft] = useState('');
+  const [projectBranchDraft, setProjectBranchDraft] = useState('');
+  const [projectGistDraft, setProjectGistDraft] = useState('');
   const [abstractDraft, setAbstractDraft] = useState('');
-  const [savingAbstract, setSavingAbstract] = useState(false);
+  const [savingProject, setSavingProject] = useState(false);
 
-  // PDF Preview modal state
-  const [previewDoc, setPreviewDoc] = useState<{ title: string; phase: string; fileName: string; date: string } | null>(null);
-
-  // Leave Team & Transfer Lead modal state
+  // Member inspection & governance modals
+  const [inspectedProfile, setInspectedProfile] = useState<ProfileModel | null>(null);
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
+  const [isRevertModalOpen, setIsRevertModalOpen] = useState(false);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
-  const [selectedMemberForTransfer, setSelectedMemberForTransfer] = useState<string>('');
+  const [selectedMemberForTransfer, setSelectedMemberForTransfer] = useState<ProfileModel | null>(null);
+  const [memberToRemove, setMemberToRemove] = useState<ProfileModel | null>(null);
+  const [actionLoading, setActionLoading] = useState(false);
 
   const isLeader = Boolean(isLead || (team && user && team.leaderId === user.id));
 
   useEffect(() => {
     if (team) {
       setTeamNameDraft(team.teamName);
+      setProjectTitleDraft(team.projectTitle || '');
+      setProjectThemeDraft(team.theme || '');
+      setProjectBranchDraft(team.branch || 'CSE');
+      setProjectGistDraft(team.projectGist || '');
       setAbstractDraft(team.abstractText || team.projectGist || '');
     }
   }, [team]);
@@ -65,14 +77,18 @@ export const TeamInfoScreen: React.FC = () => {
   const loadExtras = useCallback(async () => {
     if (!team) return;
     try {
-      const [deps, evals, vis] = await Promise.all([
+      const [deps, evals, vis, outTx, mentorReqs] = await Promise.all([
         TeamService.fetchDepartures(team.id),
         TeamService.fetchTeamEvaluations(team.id),
         TeamService.fetchMarksVisibility(team.id),
+        TeamService.fetchOutgoingLeadTransfer(team.id).catch(() => null),
+        !team.mentorId ? TeamService.fetchTeamSentMentorRequests(team.id).catch(() => []) : Promise.resolve([]),
       ]);
       setDepartures(deps);
       setEvaluations(evals);
       setIsMarksVisible(vis);
+      setOutgoingTransfer(outTx);
+      setSentMentorRequests(mentorReqs.filter((r) => r.status === 'PENDING'));
     } catch (e) {
       console.error('Error loading team extras:', e);
     }
@@ -98,44 +114,40 @@ export const TeamInfoScreen: React.FC = () => {
   const handleSaveTeamName = async () => {
     if (!team || !teamNameDraft.trim()) return;
     try {
-      await TeamService.updateProjectInfo({
-        teamId: team.id,
-        projectTitle: team.projectTitle,
-        projectGist: team.projectGist,
-        theme: team.theme,
-        branch: team.branch,
-      });
+      await TeamService.updateTeamName(team.id, teamNameDraft.trim());
       await refreshTeam();
       setIsEditingName(false);
-      showToast(`Team name updated to ${teamNameDraft}.`, 'success');
-    } catch (err: any) {
-      showToast(err?.message || 'Failed to update team name', 'error');
+      showToast(`Team name updated to ${teamNameDraft.trim()}.`, 'success');
+    } catch (err) {
+      showToast(formatUserError(err, 'Failed to update team name'), 'error');
     }
   };
 
-  const handleSaveAbstract = async () => {
+  const handleSaveProjectInfo = async () => {
     if (!team) return;
-    setSavingAbstract(true);
+    setSavingProject(true);
     try {
       await TeamService.updateProjectInfo({
         teamId: team.id,
-        projectTitle: team.projectTitle,
-        projectGist: abstractDraft,
-        theme: team.theme,
-        branch: team.branch,
-        abstractText: abstractDraft,
+        projectTitle: projectTitleDraft.trim() || team.projectTitle,
+        projectGist: projectGistDraft.trim() || abstractDraft.trim(),
+        theme: projectThemeDraft.trim() || team.theme,
+        branch: projectBranchDraft.trim() || team.branch,
+        abstractText: abstractDraft.trim(),
+        objectives: team.objectives,
       });
       await refreshTeam();
-      setIsEditAbstractOpen(false);
-      showToast('Project abstract updated successfully.', 'success');
-    } catch (err: any) {
-      showToast(err?.message || 'Failed to update abstract', 'error');
+      setIsEditProjectOpen(false);
+      showToast('Project details updated successfully.', 'success');
+    } catch (err) {
+      showToast(formatUserError(err, 'Failed to update project info'), 'error');
     } finally {
-      setSavingAbstract(false);
+      setSavingProject(false);
     }
   };
 
   const handleLeaveTeam = async () => {
+    setActionLoading(true);
     try {
       const removed = await TeamService.leaveTeam();
       showToast(
@@ -144,45 +156,104 @@ export const TeamInfoScreen: React.FC = () => {
       );
       await refreshTeam();
       navigate('/team-formation/before-team');
-    } catch (err: any) {
-      showToast(err?.message || 'Failed to leave team.', 'error');
+    } catch (err) {
+      showToast(formatUserError(err, 'Failed to leave team.'), 'error');
       setIsLeaveModalOpen(false);
+    } finally {
+      setActionLoading(false);
     }
   };
 
-  const handleTransferLeadership = async (memberId: string) => {
-    if (!team || !user) return;
+  const handleRevertToMember = async () => {
+    setActionLoading(true);
     try {
-      await TeamService.requestLeadTransfer(team.id, user.id, memberId);
-      showToast('Leadership transfer initiated.', 'success');
-      setIsTransferModalOpen(false);
-      await refreshTeam();
-    } catch (err: any) {
-      showToast(err?.message || 'Failed to transfer leadership', 'error');
+      await TeamService.revertLeadToMember();
+      await Promise.all([refreshTeam(), refreshProfile()]);
+      showToast('Team disbanded and role reverted to Student.', 'info');
+      setIsRevertModalOpen(false);
+      navigate('/team-formation/before-team');
+    } catch (err) {
+      showToast(formatUserError(err, 'Could not revert to member while teammates remain.'), 'error');
+      setIsRevertModalOpen(false);
+    } finally {
+      setActionLoading(false);
     }
   };
 
-  const deliverables = [
-    { title: 'Project Synopsis & Scope Document', phase: 'Phase 1', fileName: 'Synopsis_Report_SentinelX.pdf', uploaded: true, date: '14 Nov 2026' },
-    { title: 'Architectural Blueprint & Dataflow Diagram', phase: 'Phase 2', fileName: 'Architecture_Blueprint_v2.pdf', uploaded: true, date: '18 Nov 2026' },
-    { title: 'Simulation Test Bench & Validation Suite', phase: 'Phase 2', fileName: 'Simulation_Validation_Suite.pdf', uploaded: true, date: '20 Nov 2026' },
-    { title: 'Final Comprehensive Project Defense Thesis', phase: 'Phase 3', fileName: 'Defense_Thesis_Draft.pdf', uploaded: false, date: 'Pending' },
-  ];
+  const handleTransferLeadership = async () => {
+    if (!team || !user || !selectedMemberForTransfer) return;
+    setActionLoading(true);
+    try {
+      await TeamService.requestLeadTransfer(team.id, user.id, selectedMemberForTransfer.id);
+      showToast(`Leadership transfer request sent to ${selectedMemberForTransfer.fullName}.`, 'success');
+      setIsTransferModalOpen(false);
+      setSelectedMemberForTransfer(null);
+      await loadExtras();
+    } catch (err) {
+      showToast(formatUserError(err, 'Failed to initiate leadership transfer'), 'error');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleCancelLeadTransfer = async () => {
+    if (!outgoingTransfer) return;
+    try {
+      await TeamService.cancelLeadTransfer(outgoingTransfer.id);
+      showToast('Leadership transfer request cancelled.', 'info');
+      setOutgoingTransfer(null);
+    } catch (err) {
+      showToast(formatUserError(err, 'Could not cancel leadership transfer.'), 'error');
+    }
+  };
+
+  const handleRemoveMember = async () => {
+    if (!team || !memberToRemove) return;
+    setActionLoading(true);
+    try {
+      await TeamService.removeTeamMember(team.id, memberToRemove.id);
+      showToast(`${memberToRemove.fullName} removed from team.`, 'info');
+      setMemberToRemove(null);
+      await Promise.all([refreshTeam(), loadExtras()]);
+    } catch (err) {
+      showToast(formatUserError(err, 'Failed to remove team member.'), 'error');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleCancelMentorRequest = async (mentorId: string) => {
+    if (!team) return;
+    try {
+      await TeamService.cancelMentorRequest(team.id, mentorId);
+      showToast('Mentorship request cancelled.', 'info');
+      await loadExtras();
+    } catch (err) {
+      showToast(formatUserError(err, 'Could not cancel mentorship request.'), 'error');
+    }
+  };
 
   const defaultAbstract =
-    team?.projectGist ||
     team?.abstractText ||
-    'No project abstract has been added yet. Click "+ Edit Abstract" to define your project scope, objectives, and tech stack.';
+    team?.projectGist ||
+    'No project abstract has been added yet. Click "Edit Project Info" to define your project scope, objectives, and tech stack.';
 
   const p1Eval = evaluations.find((e) => (e.phaseName || '').toLowerCase().includes('phase 1'));
   const p2Eval = evaluations.find((e) => (e.phaseName || '').toLowerCase().includes('phase 2'));
   const p3Eval = evaluations.find((e) => (e.phaseName || '').toLowerCase().includes('phase 3'));
 
-  const p1 = p1Eval ? (p1Eval.memberMarks[user?.id || ''] ?? p1Eval.totalMarks ?? 0) : null;
-  const p2 = p2Eval ? (p2Eval.memberMarks[user?.id || ''] ?? p2Eval.totalMarks ?? 0) : null;
-  const p3 = p3Eval ? (p3Eval.memberMarks[user?.id || ''] ?? p3Eval.totalMarks ?? 0) : null;
+  const getMemberScore = (ev?: TeamEvaluation) => {
+    if (!ev) return null;
+    if (user?.id && ev.memberMarks?.[user.id] !== undefined) return Number(ev.memberMarks[user.id]);
+    if (profile?.usn && ev.memberMarks?.[profile.usn] !== undefined) return Number(ev.memberMarks[profile.usn]);
+    return Number(ev.totalMarks ?? 0);
+  };
+
+  const p1 = getMemberScore(p1Eval);
+  const p2 = getMemberScore(p2Eval);
+  const p3 = getMemberScore(p3Eval);
   const total = (p1 || 0) + (p2 || 0) + (p3 || 0);
-  const maxTotal = (p1Eval?.maxMarks || 40) + (p2Eval?.maxMarks || 100) + (p3Eval?.maxMarks || 60);
+  const maxTotal = (p1Eval?.maxMarks || 40) + (p2Eval?.maxMarks || 60) + (p3Eval?.maxMarks || 100);
 
   return (
     <div className="space-y-5">
@@ -214,7 +285,7 @@ export const TeamInfoScreen: React.FC = () => {
             ) : (
               <>
                 <h1 className="text-xl font-bold text-[#0A2540] tracking-tight">
-                  {team?.teamName || 'TEAM 1'}
+                  {team?.teamName || 'Team Workspace'}
                 </h1>
                 {isLeader && (
                   <button
@@ -243,20 +314,33 @@ export const TeamInfoScreen: React.FC = () => {
 
           <div className="flex items-center gap-2 flex-wrap">
             <span className="px-2.5 py-0.5 rounded-md bg-[#EFF6FF] text-[#1D63ED] border border-[#BFDBFE] text-xs font-semibold">
-              {team?.theme || 'Artificial Intelligence'}
+              {team?.theme || 'General'}
             </span>
             <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold">
               {team?.branch || 'CSE'}
             </span>
             {mentor && (
-              <span className="px-2.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setInspectedProfile(mentor)}
+                className="px-2.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold hover:bg-indigo-100 transition-colors"
+              >
                 Mentor: {mentor.fullName}
-              </span>
+              </button>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+          {isLeader && (
+            <button
+              type="button"
+              onClick={() => navigate('/lead/progress')}
+              className="h-9 px-3.5 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-blue-100 text-[#1D63ED] text-xs font-semibold transition-colors"
+            >
+              Update Progress ({team?.currentProgressPct ?? 0}%)
+            </button>
+          )}
           <button
             onClick={() => navigate(isLeader ? '/lead/ledger' : '/student/ledger')}
             className="h-9 px-3.5 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-[#0A2540] text-xs font-semibold transition-colors"
@@ -266,28 +350,49 @@ export const TeamInfoScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* 2-Column Desktop Split (62% Left / 38% Right -> 7 cols / 5 cols) */}
+      {/* Outgoing Lead Transfer Banner */}
+      {isLeader && outgoingTransfer && (
+        <div className="surface-card p-4 border-[#FDE68A] bg-[#FFFBEB] flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5 text-xs text-[#92400E]">
+            <ArrowRightLeft className="w-4 h-4 shrink-0" />
+            <span>
+              Pending leadership transfer to <strong>{outgoingTransfer.toUserName || 'teammate'}</strong>. Waiting for acceptance.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleCancelLeadTransfer}
+            className="h-7 px-3 rounded-lg border border-[#F59E0B] bg-white text-[#B45309] text-xs font-bold hover:bg-amber-50"
+          >
+            Cancel Transfer
+          </button>
+        </div>
+      )}
+
+      {/* 2-Column Desktop Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Column (7 cols): Abstract, Objectives Checklist & Deliverables */}
+        {/* Left Column (7 cols): Abstract, Objectives Checklist & Real Institutional Reports */}
         <div className="lg:col-span-7 space-y-5">
           {/* Project Information & Overview */}
           <div className="surface-card p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-[14.5px] font-bold text-[#0A2540]">Project Information &amp; Overview</h2>
+                <h2 className="text-[14.5px] font-bold text-[#0A2540]">
+                  {team?.projectTitle || 'Project Information & Overview'}
+                </h2>
                 <p className="text-xs text-slate-500">Abstract &amp; problem statement visible to your faculty mentor</p>
               </div>
               {isLeader && (
                 <button
-                  onClick={() => setIsEditAbstractOpen(true)}
-                  className="h-8 px-3 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold transition-colors"
+                  onClick={() => setIsEditProjectOpen(true)}
+                  className="h-8 px-3 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold transition-colors shrink-0"
                 >
-                  + Edit Abstract
+                  Edit Project Info
                 </button>
               )}
             </div>
 
-            <p className="text-[13.5px] text-slate-700 leading-relaxed">{defaultAbstract}</p>
+            <p className="text-[13.5px] text-slate-700 leading-relaxed whitespace-pre-wrap">{defaultAbstract}</p>
 
             {/* Interactive Objectives Checklist */}
             <div className="pt-4 border-t border-slate-100">
@@ -297,78 +402,21 @@ export const TeamInfoScreen: React.FC = () => {
             </div>
           </div>
 
-          {/* Project Reports & Deliverables */}
-          <div className="surface-card p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-[14.5px] font-bold text-[#0A2540]">Project Reports &amp; Deliverables</h3>
-                <p className="text-xs text-slate-500">Milestone PDF reports submitted for academic evaluation</p>
-              </div>
-              <span className="px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-xs font-mono font-semibold">
-                3/4 Uploaded
-              </span>
-            </div>
-
-            <div className="divide-y divide-slate-100 border border-[#D6E4EE] rounded-xl overflow-hidden">
-              {deliverables.map((doc, idx) => (
-                <div key={idx} className="p-3.5 bg-white flex items-center justify-between gap-3">
-                  <div className="space-y-0.5 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-[13px] text-[#0A2540] truncate">{doc.title}</span>
-                      <span className="px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-[10px] font-bold font-mono">
-                        {doc.phase}
-                      </span>
-                    </div>
-                    <div className="text-xs text-slate-500 font-mono">
-                      {doc.fileName} • {doc.date}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    {doc.uploaded ? (
-                      <>
-                        <button
-                          onClick={() => setPreviewDoc(doc)}
-                          className="h-7 px-2.5 rounded-md border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 inline-flex items-center gap-1 transition-colors"
-                        >
-                          <Eye className="w-3 h-3" />
-                          <span>View</span>
-                        </button>
-                        {isLeader && (
-                          <button
-                            onClick={() => showToast(`Replace dialog for ${doc.fileName}`, 'info')}
-                            className="h-7 px-2.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-blue-100 text-[#1D63ED] text-xs font-semibold transition-colors"
-                          >
-                            Replace
-                          </button>
-                        )}
-                      </>
-                    ) : (
-                      isLeader && (
-                        <button
-                          onClick={() => showToast(`Upload dialog for ${doc.title}`, 'info')}
-                          className="h-7 px-2.5 rounded-md bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold transition-colors"
-                        >
-                          + Upload PDF
-                        </button>
-                      )
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+          {/* Real Institutional Team Project Reports */}
+          {team && (
+            <TeamReportSubmissionCard team={team} isLeader={isLeader} onUpdated={refreshTeam} />
+          )}
         </div>
 
-        {/* Right Column (5 cols): Marks & Roster */}
+        {/* Right Column (5 cols): Marks, Mentor Card & Roster */}
         <div className="lg:col-span-5 space-y-5">
-          {/* CIE Academic Marks (Released by Mentor) */}
+          {/* CIE Academic Marks */}
           <div className="surface-card p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-[14px] font-bold text-[#0A2540]">Academic Marks</h3>
                 <p className="text-xs text-slate-500">
-                  {mentor ? `Released by ${mentor.fullName}` : 'Faculty Evaluation'}
+                  {mentor ? `Evaluated by ${mentor.fullName}` : 'Faculty Evaluation'}
                 </p>
               </div>
               <span
@@ -378,7 +426,7 @@ export const TeamInfoScreen: React.FC = () => {
                     : 'bg-slate-100 text-slate-600 border border-slate-200'
                 }`}
               >
-                {evaluations.length > 0 && isMarksVisible ? 'Verified' : 'Pending'}
+                {evaluations.length > 0 && isMarksVisible ? 'Released' : 'Under Review'}
               </span>
             </div>
 
@@ -402,67 +450,133 @@ export const TeamInfoScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* 3 Phase Breakdown */}
-            <div className="space-y-2.5">
-              <div
-                className={`p-3 rounded-lg border flex items-center justify-between ${
-                  p1 !== null
-                    ? 'border-[#A7F3D0] bg-[#ECFDF5]/50'
-                    : 'border-slate-200 bg-slate-50/50'
-                }`}
-              >
-                <div>
-                  <div className="text-xs font-bold text-[#0A2540]">Phase 1: Synopsis &amp; Scope</div>
-                  <div className="text-[11px] text-slate-500 font-mono">
-                    {p1Eval?.createdAt ? `Evaluated on ${new Date(p1Eval.createdAt).toLocaleDateString()}` : 'Awaiting Review'}
+            {/* 3 Phase Breakdown (RVCE 40 / 60 / 100) */}
+            {isMarksVisible ? (
+              <div className="space-y-2.5">
+                <div
+                  className={`p-3 rounded-lg border flex items-center justify-between ${
+                    p1 !== null ? 'border-[#A7F3D0] bg-[#ECFDF5]/50' : 'border-slate-200 bg-slate-50/50'
+                  }`}
+                >
+                  <div>
+                    <div className="text-xs font-bold text-[#0A2540]">Phase 1: Synopsis &amp; Formulation</div>
+                    <div className="text-[11px] text-slate-500 font-mono">
+                      {p1Eval?.createdAt ? `Evaluated on ${new Date(p1Eval.createdAt).toLocaleDateString()}` : 'Awaiting Review'}
+                    </div>
                   </div>
+                  <span className={`font-mono font-bold text-sm ${p1 !== null ? 'text-[#15803D]' : 'text-slate-400'}`}>
+                    {p1 !== null ? `${p1}/${p1Eval?.maxMarks || 40}` : `--/${p1Eval?.maxMarks || 40}`}
+                  </span>
                 </div>
-                <span className={`font-mono font-bold text-sm ${p1 !== null ? 'text-[#15803D]' : 'text-slate-400'}`}>
-                  {p1 !== null ? `${p1}/40` : '--/40'}
-                </span>
-              </div>
 
-              <div
-                className={`p-3 rounded-lg border flex items-center justify-between ${
-                  p2 !== null
-                    ? 'border-[#A7F3D0] bg-[#ECFDF5]/50'
-                    : 'border-slate-200 bg-slate-50/50'
-                }`}
-              >
-                <div>
-                  <div className="text-xs font-bold text-[#0A2540]">Phase 2: Architectural Demo</div>
-                  <div className="text-[11px] text-slate-500 font-mono">
-                    {p2Eval?.createdAt ? `Evaluated on ${new Date(p2Eval.createdAt).toLocaleDateString()}` : 'Awaiting Review'}
+                <div
+                  className={`p-3 rounded-lg border flex items-center justify-between ${
+                    p2 !== null ? 'border-[#A7F3D0] bg-[#ECFDF5]/50' : 'border-slate-200 bg-slate-50/50'
+                  }`}
+                >
+                  <div>
+                    <div className="text-xs font-bold text-[#0A2540]">Phase 2: Milestone Review</div>
+                    <div className="text-[11px] text-slate-500 font-mono">
+                      {p2Eval?.createdAt ? `Evaluated on ${new Date(p2Eval.createdAt).toLocaleDateString()}` : 'Awaiting Review'}
+                    </div>
                   </div>
+                  <span className={`font-mono font-bold text-sm ${p2 !== null ? 'text-[#15803D]' : 'text-slate-400'}`}>
+                    {p2 !== null ? `${p2}/${p2Eval?.maxMarks || 60}` : `--/${p2Eval?.maxMarks || 60}`}
+                  </span>
                 </div>
-                <span className={`font-mono font-bold text-sm ${p2 !== null ? 'text-[#15803D]' : 'text-slate-400'}`}>
-                  {p2 !== null ? `${p2}/100` : '--/100'}
-                </span>
-              </div>
 
-              <div
-                className={`p-3 rounded-lg border flex items-center justify-between ${
-                  p3 !== null
-                    ? 'border-[#A7F3D0] bg-[#ECFDF5]/50'
-                    : 'border-slate-200 bg-slate-50/50'
-                }`}
-              >
-                <div>
-                  <div className="text-xs font-bold text-[#0A2540]">Phase 3: Final Defense</div>
-                  <div className="text-[11px] text-slate-500 font-mono">
-                    {p3Eval?.createdAt ? `Evaluated on ${new Date(p3Eval.createdAt).toLocaleDateString()}` : 'Semester End'}
+                <div
+                  className={`p-3 rounded-lg border flex items-center justify-between ${
+                    p3 !== null ? 'border-[#A7F3D0] bg-[#ECFDF5]/50' : 'border-slate-200 bg-slate-50/50'
+                  }`}
+                >
+                  <div>
+                    <div className="text-xs font-bold text-[#0A2540]">Phase 3: Final Demo &amp; Evaluation</div>
+                    <div className="text-[11px] text-slate-500 font-mono">
+                      {p3Eval?.createdAt ? `Evaluated on ${new Date(p3Eval.createdAt).toLocaleDateString()}` : 'Semester End'}
+                    </div>
                   </div>
+                  <span className={`font-mono font-semibold text-xs ${p3 !== null ? 'text-[#15803D]' : 'text-slate-400'}`}>
+                    {p3 !== null ? `${p3}/${p3Eval?.maxMarks || 100}` : `Pending / ${p3Eval?.maxMarks || 100}`}
+                  </span>
                 </div>
-                <span className={`font-mono font-semibold text-xs ${p3 !== null ? 'text-[#15803D]' : 'text-slate-400'}`}>
-                  {p3 !== null ? `${p3}/60` : 'Pending / 60'}
-                </span>
               </div>
+            ) : (
+              <div className="p-3.5 rounded-lg border border-[#D6E4EE] bg-slate-50 text-xs text-slate-600">
+                Marks are currently withheld for review by your faculty mentor.
+              </div>
+            )}
+          </div>
+
+          {/* Faculty Mentor Supervision Card */}
+          <div className="surface-card p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-[14px] font-bold text-[#0A2540]">Faculty Mentor</h3>
+                <p className="text-xs text-slate-500">Academic guide &amp; CIE evaluator</p>
+              </div>
+              {!mentor && isLeader && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/lead/browse-mentors')}
+                  className="h-7 px-3 rounded-lg bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold"
+                >
+                  Find Mentor
+                </button>
+              )}
             </div>
+
+            {mentor ? (
+              <button
+                type="button"
+                onClick={() => setInspectedProfile(mentor)}
+                className="w-full p-3 rounded-xl border border-[#D6E4EE] bg-white hover:bg-slate-50 flex items-center justify-between gap-3 text-left transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D63ED] flex items-center justify-center shrink-0">
+                    <Award className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#0A2540] truncate">{mentor.fullName}</div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {mentor.department || 'RVCE Faculty'} {mentor.facultyCode ? `• ${mentor.facultyCode}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-xs font-semibold text-[#1D63ED] shrink-0">Inspect →</span>
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <div className="p-3 rounded-xl border border-dashed border-[#D6E4EE] bg-slate-50/70 text-xs text-slate-500">
+                  No mentor assigned yet.
+                </div>
+                {sentMentorRequests.map((req) => (
+                  <div
+                    key={req.id}
+                    className="p-2.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#0A2540] truncate">{req.mentorName || 'Faculty Mentor'}</div>
+                      <div className="text-[11px] text-[#B45309]">Request Pending</div>
+                    </div>
+                    {isLeader && (
+                      <button
+                        type="button"
+                        onClick={() => handleCancelMentorRequest(req.mentorId)}
+                        className="text-xs font-bold text-[#BE123C] hover:underline shrink-0"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Team Roster & Members */}
           <div className="surface-card p-5 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <h3 className="text-[14px] font-bold text-[#0A2540]">Team Roster</h3>
                 <p className="text-xs text-slate-500">{members.length} active engineering members</p>
@@ -473,6 +587,14 @@ export const TeamInfoScreen: React.FC = () => {
                   className="text-xs font-semibold text-[#BE123C] hover:underline"
                 >
                   Leave Team
+                </button>
+              )}
+              {isLeader && members.length <= 1 && (
+                <button
+                  onClick={() => setIsRevertModalOpen(true)}
+                  className="text-xs font-semibold text-[#BE123C] hover:underline"
+                >
+                  Revert to Member &amp; Disband
                 </button>
               )}
             </div>
@@ -488,7 +610,8 @@ export const TeamInfoScreen: React.FC = () => {
                   return (
                     <div
                       key={m.id}
-                      className="p-3 rounded-xl border border-[#D6E4EE] bg-white flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                      onClick={() => setInspectedProfile(m)}
+                      className="p-3 rounded-xl border border-[#D6E4EE] bg-white flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors cursor-pointer"
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="w-8 h-8 rounded-lg bg-[#0F4C81] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs">
@@ -496,13 +619,13 @@ export const TeamInfoScreen: React.FC = () => {
                         </div>
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-[#0A2540] truncate">{m.fullName}</div>
-                          <div className="text-[11px] text-slate-500 font-mono">
+                          <div className="text-[11px] text-slate-500 font-mono truncate">
                             {m.usn || m.email || 'Student'}
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                         {isMemberLead ? (
                           <span className="px-2 py-0.5 rounded bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] text-[10px] font-bold font-mono">
                             LEAD
@@ -513,15 +636,26 @@ export const TeamInfoScreen: React.FC = () => {
                               MEMBER
                             </span>
                             {isLeader && (
-                              <button
-                                onClick={() => {
-                                  setSelectedMemberForTransfer(m.id);
-                                  setIsTransferModalOpen(true);
-                                }}
-                                className="h-6 px-2 rounded border border-[#D6E4EE] bg-white hover:bg-slate-50 text-[10.5px] font-semibold text-slate-600 transition-colors"
-                              >
-                                Make Lead
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedMemberForTransfer(m);
+                                    setIsTransferModalOpen(true);
+                                  }}
+                                  className="h-6 px-2 rounded border border-[#D6E4EE] bg-white hover:bg-slate-50 text-[10.5px] font-semibold text-slate-600 transition-colors"
+                                >
+                                  Make Lead
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Remove member from team"
+                                  onClick={() => setMemberToRemove(m)}
+                                  className="h-6 w-6 rounded border border-[#FECDD3] bg-[#FFF1F2] hover:bg-rose-100 text-[#BE123C] flex items-center justify-center transition-colors"
+                                >
+                                  <UserMinus className="w-3 h-3" />
+                                </button>
+                              </>
                             )}
                           </>
                         )}
@@ -532,84 +666,181 @@ export const TeamInfoScreen: React.FC = () => {
               )}
             </div>
 
-            {/* Departed Members */}
             {departures.length > 0 && <DepartedMembersSection departures={departures} />}
           </div>
         </div>
       </div>
 
-      {/* Edit Abstract Modal */}
-      {isEditAbstractOpen && (
+      {/* Edit Project Info Modal */}
+      {isEditProjectOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A2540]/40 backdrop-blur-[2px]">
           <div className="surface-card rounded-xl max-w-lg w-full overflow-hidden shadow-modal">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#0A2540]">Edit Project Abstract</h3>
-              <button onClick={() => setIsEditAbstractOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+              <h3 className="text-base font-bold text-[#0A2540]">Edit Project Information</h3>
+              <button onClick={() => setIsEditProjectOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
             </div>
-            <div className="p-5 space-y-3">
-              <textarea
-                rows={6}
-                value={abstractDraft}
-                onChange={(e) => setAbstractDraft(e.target.value)}
-                placeholder="Enter refined problem formulation, dataset characteristics, and algorithmic scope..."
-                className="w-full p-3 rounded-lg border border-[#D6E4EE] bg-white text-xs text-[#0A2540] outline-none focus:border-[#1D63ED] leading-relaxed"
-              />
+            <div className="p-5 space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-[#0A2540] mb-1">Project Title</label>
+                <input
+                  type="text"
+                  value={projectTitleDraft}
+                  onChange={(e) => setProjectTitleDraft(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-[#0A2540] mb-1">Theme / Track</label>
+                  <input
+                    type="text"
+                    value={projectThemeDraft}
+                    onChange={(e) => setProjectThemeDraft(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#0A2540] mb-1">Branch</label>
+                  <input
+                    type="text"
+                    value={projectBranchDraft}
+                    onChange={(e) => setProjectBranchDraft(e.target.value)}
+                    className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-[#0A2540] mb-1">Project Gist (Short Summary)</label>
+                <input
+                  type="text"
+                  value={projectGistDraft}
+                  onChange={(e) => setProjectGistDraft(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#0A2540] mb-1">Full Abstract</label>
+                <textarea
+                  rows={5}
+                  value={abstractDraft}
+                  onChange={(e) => setAbstractDraft(e.target.value)}
+                  placeholder="Enter refined problem formulation, dataset characteristics, and algorithmic scope..."
+                  className="w-full p-3 rounded-lg border border-[#D6E4EE] bg-white text-[#0A2540] outline-none focus:border-[#1D63ED] leading-relaxed"
+                />
+              </div>
             </div>
             <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end gap-2.5">
               <button
-                onClick={() => setIsEditAbstractOpen(false)}
+                onClick={() => setIsEditProjectOpen(false)}
                 className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs font-semibold text-slate-600"
               >
                 Cancel
               </button>
               <button
-                disabled={savingAbstract}
-                onClick={handleSaveAbstract}
+                disabled={savingProject}
+                onClick={handleSaveProjectInfo}
                 className="h-8 px-4 rounded-lg bg-[#1D63ED] text-white text-xs font-semibold hover:bg-[#1752C9] disabled:opacity-50"
               >
-                {savingAbstract ? 'Saving...' : 'Save Abstract'}
+                {savingProject ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* PDF Report Viewer Modal */}
-      {previewDoc && (
+      {/* Transfer Leadership Modal */}
+      {isTransferModalOpen && selectedMemberForTransfer && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A2540]/40 backdrop-blur-[2px]">
-          <div className="surface-card rounded-xl max-w-lg w-full overflow-hidden shadow-modal">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-[#1D63ED]" />
-                <h3 className="text-sm font-bold text-[#0A2540]">{previewDoc.title}</h3>
-              </div>
-              <button onClick={() => setPreviewDoc(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+          <div className="surface-card rounded-xl max-w-md w-full overflow-hidden shadow-modal p-5 space-y-4">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] text-[11px] font-bold">
+              Leadership Transfer
             </div>
-            <div className="p-5 space-y-3 text-center">
-              <div className="w-12 h-12 rounded-xl bg-blue-50 text-[#1D63ED] flex items-center justify-center mx-auto mb-2">
-                <FileText className="w-6 h-6" />
-              </div>
-              <p className="text-xs font-mono font-bold text-slate-800">{previewDoc.fileName}</p>
-              <p className="text-xs text-slate-500">
-                Uploaded for {previewDoc.phase} on {previewDoc.date}. Verified by Faculty Mentor.
-              </p>
-            </div>
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end gap-2.5">
-              <button
-                onClick={() => setPreviewDoc(null)}
-                className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs font-semibold text-slate-600"
-              >
-                Close
-              </button>
+            <h3 className="text-base font-bold text-[#0A2540]">
+              Transfer Team Lead Role to {selectedMemberForTransfer.fullName}?
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Once <strong>{selectedMemberForTransfer.fullName}</strong> accepts this invitation, they will assume all Team Lead governance privileges and your role will transition to Student Member.
+            </p>
+            <div className="flex justify-end gap-2.5 pt-2">
               <button
                 onClick={() => {
-                  setPreviewDoc(null);
-                  showToast(`Downloading ${previewDoc.fileName}...`, 'success');
+                  setIsTransferModalOpen(false);
+                  setSelectedMemberForTransfer(null);
                 }}
-                className="h-8 px-4 rounded-lg bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                className="h-8 px-3 rounded-lg border border-[#D6E4EE] text-xs font-semibold text-slate-600 hover:bg-slate-50"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download PDF</span>
+                Cancel
+              </button>
+              <button
+                disabled={actionLoading}
+                onClick={handleTransferLeadership}
+                className="h-8 px-4 rounded-lg bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold transition-colors disabled:opacity-50"
+              >
+                {actionLoading ? 'Sending...' : 'Send Transfer Request'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Remove Member Confirmation Modal */}
+      {memberToRemove && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A2540]/40 backdrop-blur-[2px]">
+          <div className="surface-card rounded-xl max-w-md w-full overflow-hidden shadow-modal p-5 space-y-4">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-rose-50 text-[#DC2626] border border-rose-200 text-[11px] font-bold">
+              Remove Member
+            </div>
+            <h3 className="text-base font-bold text-[#0A2540]">
+              Remove {memberToRemove.fullName} from {team?.teamName}?
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              This will remove their access to the team workspace and record their departure in the departed members audit log.
+            </p>
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                onClick={() => setMemberToRemove(null)}
+                className="h-8 px-3 rounded-lg border border-[#D6E4EE] text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={actionLoading}
+                onClick={handleRemoveMember}
+                className="h-8 px-4 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+              >
+                {actionLoading ? 'Removing...' : 'Confirm Remove'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Solo Lead Revert & Disband Modal */}
+      {isRevertModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A2540]/40 backdrop-blur-[2px]">
+          <div className="surface-card rounded-xl max-w-md w-full overflow-hidden shadow-modal p-5 space-y-4">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-rose-50 text-[#DC2626] border border-rose-200 text-[11px] font-bold">
+              Disband Empty Team
+            </div>
+            <h3 className="text-base font-bold text-[#0A2540]">
+              Revert to Student &amp; Delete {team?.teamName}?
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              As the sole remaining member, reverting to a standard student account will permanently delete this empty team so you can join or create another team.
+            </p>
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                onClick={() => setIsRevertModalOpen(false)}
+                className="h-8 px-3 rounded-lg border border-[#D6E4EE] text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={actionLoading}
+                onClick={handleRevertToMember}
+                className="h-8 px-4 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+              >
+                {actionLoading ? 'Disbanding...' : 'Confirm Disband & Revert'}
               </button>
             </div>
           </div>
@@ -637,15 +868,47 @@ export const TeamInfoScreen: React.FC = () => {
                 Stay in Team
               </button>
               <button
+                disabled={actionLoading}
                 onClick={handleLeaveTeam}
-                className="h-8 px-4 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold transition-colors"
+                className="h-8 px-4 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold transition-colors disabled:opacity-50"
               >
-                Confirm Leave
+                {actionLoading ? 'Leaving...' : 'Confirm Leave'}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Unified Profile Sheet for Members & Mentor */}
+      <ProfileViewSheet
+        isOpen={Boolean(inspectedProfile)}
+        onClose={() => setInspectedProfile(null)}
+        profile={inspectedProfile}
+        evaluations={inspectedProfile && inspectedProfile.role !== 'MENTOR' ? evaluations : undefined}
+        onMakeTeamLead={
+          isLeader &&
+          inspectedProfile &&
+          inspectedProfile.role !== 'MENTOR' &&
+          inspectedProfile.id !== team?.leaderId
+            ? () => {
+                setSelectedMemberForTransfer(inspectedProfile);
+                setInspectedProfile(null);
+                setIsTransferModalOpen(true);
+              }
+            : undefined
+        }
+        onRemoveFromTeam={
+          isLeader &&
+          inspectedProfile &&
+          inspectedProfile.role !== 'MENTOR' &&
+          inspectedProfile.id !== team?.leaderId
+            ? () => {
+                setMemberToRemove(inspectedProfile);
+                setInspectedProfile(null);
+              }
+            : undefined
+        }
+      />
     </div>
   );
 };

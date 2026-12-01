@@ -139,19 +139,46 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }, 300);
     };
 
-    const channelName = `realtime:team_context_${userId}`;
-    const channel = supabase
+    const channelName = `realtime:team_context_${userId}_${team?.id || 'none'}`;
+    let channel = supabase
       .channel(channelName)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'team_members' }, handleRealtimeChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'teams' }, handleRealtimeChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'lead_transfer_requests' }, handleRealtimeChange)
-      .subscribe();
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'team_members', filter: `user_id=eq.${userId}` },
+        handleRealtimeChange
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'lead_transfer_requests', filter: `to_user_id=eq.${userId}` },
+        handleRealtimeChange
+      );
+
+    if (team?.id) {
+      channel = channel
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'teams', filter: `id=eq.${team.id}` },
+          handleRealtimeChange
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'team_members', filter: `team_id=eq.${team.id}` },
+          handleRealtimeChange
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'lead_transfer_requests', filter: `team_id=eq.${team.id}` },
+          handleRealtimeChange
+        );
+    }
+
+    channel.subscribe();
 
     return () => {
       clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
-  }, [userId, isMentor, loadTeamData]);
+  }, [userId, isMentor, team?.id, loadTeamData]);
 
   const refreshTeam = useCallback(async () => {
     if (userId) {

@@ -1,27 +1,22 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft,
-  UserPlus,
   RefreshCw,
   Check,
-  X,
   Inbox,
-  User,
-  ExternalLink,
   Loader2,
-  BookOpen,
-  Award,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
 import { TeamService } from '../../services/team.service';
 import { AuthService } from '../../services/auth.service';
 import { JoinRequestModel, ProfileModel } from '../../types';
+import { ProfileViewSheet } from '../../components/common/ProfileViewSheet';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 export const JoinRequestsScreen: React.FC = () => {
-  const { user } = useAuth();
   const { team, members, refreshTeam } = useTeam();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -30,9 +25,9 @@ export const JoinRequestsScreen: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [actingId, setActingId] = useState<number | null>(null);
 
-  // Student Profile Preview Modal
+  // Student Profile Preview Sheet
   const [selectedStudent, setSelectedStudent] = useState<ProfileModel | null>(null);
-  const [loadingProfile, setLoadingProfile] = useState(false);
+  const [loadingProfileId, setLoadingProfileId] = useState<string | null>(null);
 
   const loadRequests = useCallback(async () => {
     if (!team) return;
@@ -60,7 +55,7 @@ export const JoinRequestsScreen: React.FC = () => {
       await Promise.all([loadRequests(), refreshTeam()]);
     } catch (e: any) {
       console.error('Error responding to request:', e);
-      showToast(e?.message || 'Could not update request status.', 'error');
+      showToast(formatUserError(e, 'Could not update request status.'), 'error');
     } finally {
       setActingId(null);
     }
@@ -68,14 +63,14 @@ export const JoinRequestsScreen: React.FC = () => {
 
   const handleInspectStudent = async (studentId: string) => {
     try {
-      setLoadingProfile(true);
+      setLoadingProfileId(studentId);
       const prof = await AuthService.fetchProfile(studentId);
       setSelectedStudent(prof);
     } catch (e) {
       console.error('Failed to load student profile:', e);
       showToast('Could not fetch student details', 'error');
     } finally {
-      setLoadingProfile(false);
+      setLoadingProfileId(null);
     }
   };
 
@@ -83,7 +78,6 @@ export const JoinRequestsScreen: React.FC = () => {
   if (team?.leaderId) teammateIds.add(team.leaderId);
   (members || []).forEach((m) => teammateIds.add(m.id));
 
-  // Teammates already in the team must never show up as pending join requests
   const pending = requests.filter(
     (r) => r.status === 'PENDING' && !teammateIds.has(r.studentId) && !(r as any).isAlreadyTeammate
   );
@@ -111,12 +105,14 @@ export const JoinRequestsScreen: React.FC = () => {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => navigate('/lead/recruit-students')}
+            type="button"
+            onClick={() => navigate('/team-formation/browse-students?isRecruitingMode=true')}
             className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-[#1D63ED] transition-colors"
           >
             + Browse Candidate Pool →
           </button>
           <button
+            type="button"
             onClick={loadRequests}
             title="Refresh Requests"
             className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 inline-flex items-center gap-1.5 transition-colors"
@@ -153,6 +149,7 @@ export const JoinRequestsScreen: React.FC = () => {
           <div className="space-y-3">
             {pending.map((req) => {
               const isActing = actingId === req.id;
+              const applicantNote = req.message || req.note;
               return (
                 <div
                   key={req.id}
@@ -165,17 +162,19 @@ export const JoinRequestsScreen: React.FC = () => {
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-[14px] text-[#0A2540]">{req.studentName}</span>
-                        <span className="px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-[10.5px] font-bold font-mono">
-                          {req.studentBranch || 'Engineering'}
-                        </span>
+                        {req.studentBranch && (
+                          <span className="px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-[10.5px] font-bold font-mono">
+                            {req.studentBranch}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-500 font-mono">
-                        USN: <strong className="text-slate-700">{req.studentUsn || 'RVCE25AI048'}</strong> • Applied on{' '}
+                        USN: <strong className="text-slate-700">{req.studentUsn || 'Not provided'}</strong> • Applied on{' '}
                         {new Date(req.createdAt).toLocaleDateString()}
                       </div>
-                      {req.note && (
+                      {applicantNote && (
                         <p className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-200 mt-1">
-                          "{req.note}"
+                          "{applicantNote}"
                         </p>
                       )}
                     </div>
@@ -184,10 +183,11 @@ export const JoinRequestsScreen: React.FC = () => {
                   <div className="flex items-center gap-2.5 shrink-0">
                     <button
                       type="button"
+                      disabled={loadingProfileId === req.studentId}
                       onClick={() => handleInspectStudent(req.studentId)}
                       className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition-colors"
                     >
-                      Inspect Profile
+                      {loadingProfileId === req.studentId ? 'Loading...' : 'Inspect Profile'}
                     </button>
                     <button
                       type="button"
@@ -214,41 +214,58 @@ export const JoinRequestsScreen: React.FC = () => {
         )}
       </div>
 
-      {/* Student Profile Preview Modal */}
-      {selectedStudent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A2540]/40 backdrop-blur-[2px]">
-          <div className="surface-card rounded-xl max-w-md w-full overflow-hidden shadow-modal">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[#0A2540]">Candidate Profile</h3>
-              <button onClick={() => setSelectedStudent(null)} className="text-slate-400 hover:text-slate-600">✕</button>
-            </div>
-            <div className="p-5 space-y-3">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-xl bg-[#0F4C81] text-white flex items-center justify-center text-lg font-bold">
-                  {selectedStudent.fullName.charAt(0)}
-                </div>
-                <div>
-                  <h4 className="font-bold text-sm text-[#0A2540]">{selectedStudent.fullName}</h4>
-                  <div className="text-xs font-mono text-slate-500">
-                    {selectedStudent.usn} • {selectedStudent.branch} • Sem {selectedStudent.semester}
+      {/* Resolved History Section */}
+      {resolved.length > 0 && (
+        <div className="surface-card p-5 space-y-3">
+          <h2 className="text-[14px] font-bold text-[#0A2540]">
+            Resolved Applications ({resolved.length})
+          </h2>
+          <div className="space-y-2">
+            {resolved.map((req) => {
+              const accepted = req.status === 'ACCEPTED' || teammateIds.has(req.studentId);
+              return (
+                <div
+                  key={req.id}
+                  className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#0A2540]">{req.studentName}</div>
+                    <div className="text-[11px] font-mono text-slate-500">
+                      {req.studentUsn || 'USN not provided'} • {new Date(req.createdAt).toLocaleDateString()}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleInspectStudent(req.studentId)}
+                      className="text-[11px] font-semibold text-[#1D63ED] hover:underline"
+                    >
+                      Profile
+                    </button>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold ${
+                        accepted
+                          ? 'bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0]'
+                          : 'bg-[#FFF1F2] text-[#BE123C] border border-[#FECDD3]'
+                      }`}
+                    >
+                      {accepted ? <CheckCircle2 className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
+                      {accepted ? 'ACCEPTED' : req.status}
+                    </span>
                   </div>
                 </div>
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed pt-2 border-t border-slate-100">
-                Skills: Python, PyTorch, Scikit-Learn, Fastify, Docker, Network Flow Analysis.
-              </p>
-            </div>
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end">
-              <button
-                onClick={() => setSelectedStudent(null)}
-                className="h-8 px-4 rounded-lg bg-[#1D63ED] text-white text-xs font-semibold"
-              >
-                Close
-              </button>
-            </div>
+              );
+            })}
           </div>
         </div>
       )}
+
+      {/* Unified Student Profile Sheet */}
+      <ProfileViewSheet
+        isOpen={Boolean(selectedStudent)}
+        onClose={() => setSelectedStudent(null)}
+        profile={selectedStudent}
+      />
     </div>
   );
 };

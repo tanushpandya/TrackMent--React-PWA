@@ -56,7 +56,7 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
     setLinks(links.filter((_, i) => i !== index));
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
       const selected = Array.from(e.target.files);
       const validFiles: File[] = [];
@@ -65,6 +65,11 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
         const val = StorageService.validateFile(f);
         if (!val.isValid) {
           setErrorMsg(val.errorMessage || 'Invalid file format or size.');
+          return;
+        }
+        const sigValid = await StorageService.validateFileSignature(f);
+        if (!sigValid) {
+          setErrorMsg(`File "${f.name}" failed signature verification. Please upload an authentic file.`);
           return;
         }
         // Avoid adding duplicate files
@@ -273,7 +278,7 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
 
         {/* File Attachments */}
         <div className="form-group">
-          <label className="form-label">Proof Artifacts & Attachments (Max 50MB each)</label>
+          <label className="form-label">Proof Artifacts & Attachments (Max 35MB each)</label>
           <label
             style={{
               display: 'flex',
@@ -293,12 +298,12 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
               Click or drag files to upload proofs
             </span>
             <span style={{ fontSize: 11, color: '#7992A1', marginTop: 2 }}>
-              Supports PDFs, Word docs (.doc, .docx), slides (.ppt, .pptx), media (.mp4, .mov, .mkv), and images (.png, .jpg)
+              Supports PDFs, Word docs (.doc, .docx), slides (.ppt, .pptx), archives (.zip), media (.mp4, .mov, .mkv), and images (.png, .jpg)
             </span>
             <input
               type="file"
               multiple
-              accept=".pdf,.doc,.docx,.ppt,.pptx,.mp4,.mov,.mkv,.jpg,.jpeg,.png"
+              accept=".pdf,.doc,.docx,.ppt,.pptx,.zip,.mp4,.mov,.mkv,.jpg,.jpeg,.png"
               onChange={handleFileChange}
               style={{ display: 'none' }}
               disabled={loading}

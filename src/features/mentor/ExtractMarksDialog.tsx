@@ -3,6 +3,7 @@ import { Search, X, FileSpreadsheet, Download, Loader2 } from 'lucide-react';
 import { TeamService } from '../../services/team.service';
 import { TeamModel, ProfileModel, TeamEvaluation } from '../../types';
 import { Modal } from '../../components/common/Modal';
+import { sanitizeSpreadsheetText, sanitizeCsvCell } from '../../utils/spreadsheet';
 
 export interface ExtractMarksDialogProps {
   isOpen: boolean;
@@ -170,16 +171,16 @@ export const ExtractMarksDialog: React.FC<ExtractMarksDialogProps> = ({
           : null;
 
       return {
-        'Team Code': r.teamCode,
-        'Team Name': r.teamName,
-        'Student Name': r.studentName,
-        USN: r.usn,
-        Role: r.isLead ? 'Team Lead' : 'Member',
-        'Phase 1': r.phase1 !== null ? `${r.phase1}/${r.phase1Max || 50}` : '-',
-        'Phase 2': r.phase2 !== null ? `${r.phase2}/${r.phase2Max || 50}` : '-',
-        'Phase 3': r.phase3 !== null ? `${r.phase3}/${r.phase3Max || 50}` : '-',
+        'Team Code': sanitizeSpreadsheetText(r.teamCode),
+        'Team Name': sanitizeSpreadsheetText(r.teamName),
+        'Student Name': sanitizeSpreadsheetText(r.studentName),
+        USN: sanitizeSpreadsheetText(r.usn),
+        Role: sanitizeSpreadsheetText(r.isLead ? 'Team Lead' : 'Member'),
+        'Phase 1': r.phase1 !== null ? `${r.phase1}/${r.phase1Max || 40}` : '-',
+        'Phase 2': r.phase2 !== null ? `${r.phase2}/${r.phase2Max || 60}` : '-',
+        'Phase 3': r.phase3 !== null ? `${r.phase3}/${r.phase3Max || 100}` : '-',
         'Total Marks': total !== null ? total : '-',
-        Email: r.email,
+        Email: sanitizeSpreadsheetText(r.email),
       };
     });
 
@@ -191,18 +192,6 @@ export const ExtractMarksDialog: React.FC<ExtractMarksDialogProps> = ({
 
   const handleDownloadCsv = () => {
     if (rows.length === 0) return;
-
-    const sanitizeCsvCell = (value: any): string => {
-      if (value === null || value === undefined) return '""';
-      let str = String(value);
-      // Neutralize CSV formula injection by prepending single quote
-      if (/^[=+\-@\t\r]/.test(str)) {
-        str = "'" + str;
-      }
-      // Escape embedded double-quotes by doubling them per RFC 4180
-      str = str.replace(/"/g, '""');
-      return `"${str}"`;
-    };
 
     const headers = [
       'Team Code',
@@ -459,7 +448,7 @@ export const ExtractMarksDialog: React.FC<ExtractMarksDialogProps> = ({
                         {r.phase1 !== null ? (
                           <span style={{ fontWeight: 700, color: '#0F172A' }}>
                             {r.phase1}
-                            <span style={{ fontSize: 10, color: '#94A3B8' }}>/{r.phase1Max || 50}</span>
+                            <span style={{ fontSize: 10, color: '#94A3B8' }}>/{r.phase1Max || 40}</span>
                           </span>
                         ) : (
                           <span style={{ color: '#CBD5E1' }}>-</span>
@@ -469,7 +458,7 @@ export const ExtractMarksDialog: React.FC<ExtractMarksDialogProps> = ({
                         {r.phase2 !== null ? (
                           <span style={{ fontWeight: 700, color: '#0F172A' }}>
                             {r.phase2}
-                            <span style={{ fontSize: 10, color: '#94A3B8' }}>/{r.phase2Max || 50}</span>
+                            <span style={{ fontSize: 10, color: '#94A3B8' }}>/{r.phase2Max || 60}</span>
                           </span>
                         ) : (
                           <span style={{ color: '#CBD5E1' }}>-</span>
@@ -479,7 +468,7 @@ export const ExtractMarksDialog: React.FC<ExtractMarksDialogProps> = ({
                         {r.phase3 !== null ? (
                           <span style={{ fontWeight: 700, color: '#0F172A' }}>
                             {r.phase3}
-                            <span style={{ fontSize: 10, color: '#94A3B8' }}>/{r.phase3Max || 50}</span>
+                            <span style={{ fontSize: 10, color: '#94A3B8' }}>/{r.phase3Max || 100}</span>
                           </span>
                         ) : (
                           <span style={{ color: '#CBD5E1' }}>-</span>

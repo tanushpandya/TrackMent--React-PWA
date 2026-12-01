@@ -176,7 +176,16 @@ export class ContributionService {
     }
 
     if (!deletedRows || deletedRows.length === 0) {
-      throw new Error('Unable to delete contribution: it may already be reviewed or does not belong to you.');
+      // Soft-delete fallback matching Studio ContributionService.deleteContribution
+      const { error: softErr } = await supabase
+        .from('contributions')
+        .update({ status: 'SOFT_DELETED', updated_at: new Date().toISOString() })
+        .eq('id', contributionId)
+        .eq('author_id', authorId)
+        .eq('status', 'PENDING');
+      if (softErr) {
+        throw new Error('Unable to delete contribution: it may already be reviewed or does not belong to you.');
+      }
     }
 
     // 3. Remove storage objects only after database delete succeeded

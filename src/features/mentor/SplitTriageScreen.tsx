@@ -4,31 +4,41 @@ import {
   ArrowLeft,
   Calendar,
   Clock,
-  CheckCircle2,
-  XCircle,
-  FileText,
-  AlertCircle,
   RefreshCw,
   Loader2,
-  ChevronRight,
-  ShieldCheck,
-  Building,
+  AlertTriangle,
+  MessageSquarePlus,
+  FileCheck,
+  Users,
+  Eye,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { AppointmentService } from '../../services/appointment.service';
-import { AppointmentModel } from '../../types';
+import { TeamService } from '../../services/team.service';
+import { ContributionService } from '../../services/contribution.service';
+import { LedgerService } from '../../services/ledger.service';
+import { AppointmentModel, ContributionModel, ProfileModel, TeamModel } from '../../types';
 import { AppCard } from '../../components/common/AppCard';
 import { StatusPill } from '../../components/common/StatusPill';
 import { Modal } from '../../components/common/Modal';
+import { ContributionDetailSheet } from '../../components/common/ContributionDetailSheet';
+import { FeedbackModal } from './FeedbackModal';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 export const SplitTriageScreen: React.FC = () => {
   const { user, profile } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
+  const [teams, setTeams] = useState<TeamModel[]>([]);
+  const [rostersByTeam, setRostersByTeam] = useState<Record<number, ProfileModel[]>>({});
   const [pendingList, setPendingList] = useState<AppointmentModel[]>([]);
   const [confirmedList, setConfirmedList] = useState<AppointmentModel[]>([]);
+  const [pendingSubmissions, setPendingSubmissions] = useState<
+    { team: TeamModel; contribution: ContributionModel }[]
+  >([]);
+  const [redFlags, setRedFlags] = useState<{ team: TeamModel; member: ProfileModel }[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Reschedule Modal
@@ -38,39 +48,89 @@ export const SplitTriageScreen: React.FC = () => {
   const [rescheduleNotes, setRescheduleNotes] = useState('');
   const [isRescheduling, setIsRescheduling] = useState(false);
 
-  // Actioning IDs
+  // Feedback Modal
+  const [feedbackTargetTeam, setFeedbackTargetTeam] = useState<{ id: number; name: string } | null>(null);
+
+  // Submission Inspector
+  const [inspectSub, setInspectSub] = useState<{ team: TeamModel; contribution: ContributionModel } | null>(null);
+
   const [actingId, setActingId] = useState<number | null>(null);
 
-  const loadAppointments = useCallback(async () => {
+  const loadTriageData = useCallback(async () => {
     if (!user) return;
     try {
       setLoading(true);
-      const [pending, confirmed] = await Promise.all([
+      const [mentorTeams, pending, confirmed] = await Promise.all([
+        TeamService.fetchMentorTeams(user.id),
         AppointmentService.fetchPendingForMentor(user.id),
         AppointmentService.fetchConfirmedForMentor(user.id),
       ]);
+
+      setTeams(mentorTeams);
       setPendingList(pending);
       setConfirmedList(confirmed);
+
+      if (mentorTeams.length > 0) {
+        const teamIds = mentorTeams.map((t) => t.id);
+        const [rosters, subsList, flagsList] = await Promise.all([
+          TeamService.fetchBatchRosters(teamIds),
+          Promise.all(
+            mentorTeams.map(async (team) => {
+              try {
+                const contribs = await ContributionService.fetchPendingForTeam(team.id);
+                return contribs.map((contribution) => ({ team, contribution }));
+              } catch {
+                return [];
+              }
+            })
+          ),
+          Promise.all(
+            mentorTeams.map(async (team) => {
+              try {
+                const flaggedSet = await LedgerService.fetchRedFlaggedIds(team.id);
+                return { team, flaggedSet };
+              } catch {
+                return { team, flaggedSet: new Set<string>() };
+              }
+            })
+          ),
+        ]);
+
+        setRostersByTeam(rosters);
+        setPendingSubmissions(subsList.flat());
+
+        const compiledFlags: { team: TeamModel; member: ProfileModel }[] = [];
+        for (const item of flagsList) {
+          if (item.flaggedSet.size === 0) continue;
+          const teamRoster = rosters[item.team.id] || [];
+          for (const member of teamRoster) {
+            if (item.flaggedSet.has(member.id)) {
+              compiledFlags.push({ team: item.team, member });
+            }
+          }
+        }
+        setRedFlags(compiledFlags);
+      }
     } catch (e) {
-      console.error('Error loading appointments for mentor:', e);
-      showToast('Could not load appointment triage list', 'error');
+      console.error('Error loading triage screen:', e);
+      showToast('Could not load triage workspace', 'error');
     } finally {
       setLoading(false);
     }
   }, [user, showToast]);
 
   useEffect(() => {
-    loadAppointments();
-  }, [loadAppointments]);
+    loadTriageData();
+  }, [loadTriageData]);
 
   const handleConfirm = async (aptId: number) => {
     setActingId(aptId);
     try {
       await AppointmentService.confirm(aptId);
       showToast('Meeting slot confirmed! Added to schedule.', 'success');
-      await loadAppointments();
+      await loadTriageData();
     } catch (e: any) {
-      showToast(e?.message || 'Could not confirm appointment.', 'error');
+      showToast(formatUserError(e, 'Could not confirm appointment.'), 'error');
     } finally {
       setActingId(null);
     }
@@ -81,9 +141,9 @@ export const SplitTriageScreen: React.FC = () => {
     try {
       await AppointmentService.reject(aptId, 'Mentor unavailable at this slot.');
       showToast('Meeting request declined.', 'info');
-      await loadAppointments();
+      await loadTriageData();
     } catch (e: any) {
-      showToast(e?.message || 'Could not reject appointment.', 'error');
+      showToast(formatUserError(e, 'Could not reject appointment.'), 'error');
     } finally {
       setActingId(null);
     }
@@ -101,9 +161,9 @@ export const SplitTriageScreen: React.FC = () => {
       setRescheduleApt(null);
       setNewDate('');
       setRescheduleNotes('');
-      await loadAppointments();
+      await loadTriageData();
     } catch (e: any) {
-      showToast(e?.message || 'Could not reschedule appointment.', 'error');
+      showToast(formatUserError(e, 'Could not reschedule appointment.'), 'error');
     } finally {
       setIsRescheduling(false);
     }
@@ -116,9 +176,9 @@ export const SplitTriageScreen: React.FC = () => {
   const facultyDept = profile?.department ? `${profile.department} • RVCE` : 'RVCE Faculty Mentor';
 
   return (
-    <div style={{ maxWidth: '960px', margin: '0 auto', padding: '0 8px 40px' }}>
-      {/* Back button */}
+    <div style={{ maxWidth: '1040px', margin: '0 auto', padding: '0 8px 40px' }}>
       <button
+        type="button"
         onClick={() => navigate('/mentor/dashboard')}
         style={{
           display: 'inline-flex',
@@ -171,7 +231,30 @@ export const SplitTriageScreen: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {teams.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setFeedbackTargetTeam({ id: teams[0].id, name: teams[0].teamName })}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '8px',
+                  background: 'var(--color-primary)',
+                  border: 'none',
+                  color: 'white',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <MessageSquarePlus size={14} />
+                + Add Feedback Note
+              </button>
+            )}
             <button
+              type="button"
               onClick={() => navigate('/mentor/queue-monitor')}
               style={{
                 padding: '8px 14px',
@@ -191,7 +274,8 @@ export const SplitTriageScreen: React.FC = () => {
               Open Queue Monitor
             </button>
             <button
-              onClick={loadAppointments}
+              type="button"
+              onClick={loadTriageData}
               title="Refresh"
               style={{
                 width: '36px',
@@ -212,365 +296,359 @@ export const SplitTriageScreen: React.FC = () => {
         </div>
       </AppCard>
 
-      {/* Page Title */}
       <div style={{ marginBottom: '20px' }}>
         <h1 style={{ fontSize: '22px', fontWeight: 800, color: 'var(--color-text-primary)', margin: '0 0 4px 0' }}>
-          Meeting Queue & Triage
+          Split Triage Console
         </h1>
         <p style={{ margin: 0, fontSize: '13.5px', color: 'var(--color-text-secondary)' }}>
-          Review incoming appointment requests, confirm consultations, or propose rescheduled timings.
+          Approve or reschedule meetings, inspect pending deliverables, send quick team notes, and review absence alerts.
         </p>
       </div>
 
       {loading ? (
         <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--color-text-secondary)' }}>
           <Loader2 size={32} className="spin" style={{ margin: '0 auto 12px' }} />
-          <div>Loading appointment queue...</div>
+          <div>Loading triage workspace...</div>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
-          {/* Section 1: Pending Appointment Requests */}
+        <div className="space-y-6">
+          {/* 1. Pending Appointment Requests */}
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
               <Clock size={18} color="var(--color-pending)" />
-              <h2 style={{ fontSize: '17px', fontWeight: 800, color: 'var(--color-text-primary)', margin: 0 }}>
-                Pending Requests ({pendingList.length})
+              <h2 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--color-text-primary)', margin: 0 }}>
+                Pending Appointment Requests ({pendingList.length})
               </h2>
             </div>
 
             {pendingList.length === 0 ? (
-              <AppCard style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--color-text-secondary)' }}>
+              <AppCard style={{ textAlign: 'center', padding: '28px 20px', color: 'var(--color-text-secondary)' }}>
                 No pending appointment requests awaiting your review.
               </AppCard>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {pendingList.map((apt) => (
-                  <AppCard key={apt.id} style={{ padding: '20px' }}>
-                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                          <span style={{ fontSize: '16px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
-                            {apt.teamName || `Team #${apt.teamId}`}
-                          </span>
-                          <StatusPill status={apt.status} />
-                        </div>
+                {pendingList.map((apt) => {
+                  const roster = rostersByTeam[apt.teamId] || [];
+                  const teamName =
+                    teams.find((t) => t.id === apt.teamId)?.teamName || apt.teamName || `Team #${apt.teamId}`;
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '13px', color: 'var(--color-text-secondary)', marginBottom: '8px' }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <Calendar size={14} color="var(--color-primary)" />
-                            {new Date(apt.requestedSlot).toLocaleDateString(undefined, {
+                  return (
+                    <AppCard key={apt.id} style={{ padding: '18px' }}>
+                      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                        <div style={{ flex: 1, minWidth: '240px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                            <span style={{ fontSize: '16px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
+                              {teamName}
+                            </span>
+                            <StatusPill status={apt.status} />
+                          </div>
+
+                          <div style={{ fontSize: '12.5px', color: 'var(--color-text-secondary)', marginBottom: '8px' }}>
+                            {new Date(apt.requestedSlot).toLocaleString([], {
                               weekday: 'short',
                               month: 'short',
                               day: 'numeric',
-                              year: 'numeric',
-                            })}
-                          </span>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <Clock size={14} color="var(--color-primary)" />
-                            {new Date(apt.requestedSlot).toLocaleTimeString(undefined, {
                               hour: '2-digit',
                               minute: '2-digit',
                             })}
-                          </span>
+                          </div>
+
+                          {apt.agenda && (
+                            <div
+                              style={{
+                                padding: '8px 12px',
+                                background: 'var(--color-canvas)',
+                                borderRadius: '8px',
+                                border: '1px solid var(--color-border)',
+                                fontSize: '12.5px',
+                                marginBottom: '8px',
+                              }}
+                            >
+                              <strong>Agenda:</strong> {apt.agenda}
+                            </div>
+                          )}
+
+                          {roster.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
+                              <Users size={13} color="var(--color-text-secondary)" style={{ marginTop: 3 }} />
+                              {roster.map((m) => (
+                                <span
+                                  key={m.id}
+                                  style={{
+                                    fontSize: '11px',
+                                    fontWeight: 600,
+                                    padding: '2px 8px',
+                                    borderRadius: '999px',
+                                    background: '#F1F5F9',
+                                    color: '#334155',
+                                  }}
+                                >
+                                  {m.fullName}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
-                        {apt.agenda && (
-                          <div
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => setFeedbackTargetTeam({ id: apt.teamId, name: teamName })}
                             style={{
-                              padding: '10px 14px',
-                              background: 'var(--color-canvas)',
+                              padding: '7px 12px',
                               borderRadius: '8px',
                               border: '1px solid var(--color-border)',
-                              fontSize: '13px',
-                              color: 'var(--color-text-primary)',
+                              background: 'white',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
                             }}
                           >
-                            <strong>Agenda:</strong> {apt.agenda}
+                            Feedback Note
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actingId === apt.id}
+                            onClick={() => {
+                              setRescheduleApt(apt);
+                              setNewDate(new Date(apt.requestedSlot).toISOString().split('T')[0]);
+                            }}
+                            style={{
+                              padding: '7px 12px',
+                              borderRadius: '8px',
+                              border: '1px solid var(--color-border)',
+                              background: 'white',
+                              color: 'var(--color-primary)',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Reschedule
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actingId === apt.id}
+                            onClick={() => handleReject(apt.id)}
+                            style={{
+                              padding: '7px 12px',
+                              borderRadius: '8px',
+                              border: '1px solid #FECDD3',
+                              background: 'white',
+                              color: '#BE123C',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Decline
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actingId === apt.id}
+                            onClick={() => handleConfirm(apt.id)}
+                            style={{
+                              padding: '7px 14px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              background: '#15803D',
+                              color: 'white',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Approve ✓
+                          </button>
+                        </div>
+                      </div>
+                    </AppCard>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 2. Confirmed Sessions & Pending Deliverables */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <AppCard title={`Confirmed Consultations (${confirmedList.length})`}>
+              {confirmedList.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4">No confirmed upcoming sessions.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {confirmedList.map((apt) => {
+                    const teamName =
+                      teams.find((t) => t.id === apt.teamId)?.teamName || apt.teamName || `Team #${apt.teamId}`;
+                    return (
+                      <div
+                        key={apt.id}
+                        className="p-3 rounded-xl border border-[#D6E4EE] bg-white flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#0A2540]">{teamName}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {new Date(apt.confirmedSlot || apt.requestedSlot).toLocaleString()}
                           </div>
-                        )}
-                      </div>
-
-                      {/* Action buttons */}
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        </div>
                         <button
-                          disabled={actingId === apt.id}
-                          onClick={() => handleReject(apt.id)}
-                          style={{
-                            padding: '8px 14px',
-                            background: 'transparent',
-                            color: 'var(--color-danger)',
-                            border: '1.5px solid var(--color-danger)',
-                            borderRadius: '8px',
-                            fontSize: '12.5px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
+                          type="button"
+                          onClick={() =>
+                            navigate(`/mentor/ledger?teamId=${apt.teamId}&appointmentId=${apt.id}`)
+                          }
+                          className="h-7 px-3 rounded-md bg-[#0F4C81] text-white text-[11px] font-semibold shrink-0"
                         >
-                          Decline
-                        </button>
-
-                        <button
-                          disabled={actingId === apt.id}
-                          onClick={() => {
-                            setRescheduleApt(apt);
-                            setNewDate(new Date(apt.requestedSlot).toISOString().split('T')[0]);
-                          }}
-                          style={{
-                            padding: '8px 14px',
-                            background: 'white',
-                            color: 'var(--color-pending)',
-                            border: '1.5px solid var(--color-pending)',
-                            borderRadius: '8px',
-                            fontSize: '12.5px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Reschedule
-                        </button>
-
-                        <button
-                          disabled={actingId === apt.id}
-                          onClick={() => handleConfirm(apt.id)}
-                          style={{
-                            padding: '8px 16px',
-                            background: 'var(--color-confirmed)',
-                            color: 'white',
-                            border: 'none',
-                            borderRadius: '8px',
-                            fontSize: '12.5px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            boxShadow: '0 3px 0 #1b534b',
-                          }}
-                        >
-                          {actingId === apt.id ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
-                          Confirm Slot
+                          Log Attendance
                         </button>
                       </div>
-                    </div>
-                  </AppCard>
-                ))}
-              </div>
-            )}
-          </div>
+                    );
+                  })}
+                </div>
+              )}
+            </AppCard>
 
-          {/* Section 2: Confirmed Upcoming Consultations */}
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <CheckCircle2 size={18} color="var(--color-confirmed)" />
-                <h2 style={{ fontSize: '17px', fontWeight: 800, color: 'var(--color-text-primary)', margin: 0 }}>
-                  Confirmed Consultations ({confirmedList.length})
-                </h2>
-              </div>
-              <button
-                onClick={() => navigate('/mentor/queue-monitor')}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: 'var(--color-primary)',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                }}
-              >
-                View Timeline <ChevronRight size={15} />
-              </button>
-            </div>
-
-            {confirmedList.length === 0 ? (
-              <AppCard style={{ textAlign: 'center', padding: '30px 20px', color: 'var(--color-text-secondary)' }}>
-                No confirmed consultations scheduled yet.
-              </AppCard>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {confirmedList.map((apt) => (
-                  <AppCard
-                    key={apt.id}
-                    style={{
-                      padding: '16px 20px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      flexWrap: 'wrap',
-                      gap: '12px',
-                    }}
-                  >
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ fontSize: '15px', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                          {apt.teamName || `Team #${apt.teamId}`}
-                        </span>
-                        <StatusPill status={apt.status} />
-                      </div>
-                      <div style={{ fontSize: '12.5px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                        Confirmed for:{' '}
-                        <strong>
-                          {new Date(apt.confirmedSlot || apt.requestedSlot).toLocaleString(undefined, {
-                            weekday: 'short',
-                            month: 'short',
-                            day: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </strong>
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={() =>
-                        navigate(
-                          `/mentor/ledger?teamId=${apt.teamId}&teamName=${encodeURIComponent(
-                            apt.teamName || 'Team'
-                          )}&appointmentId=${apt.id}`
-                        )
-                      }
-                      style={{
-                        padding: '8px 14px',
-                        background: 'white',
-                        border: '1.5px solid var(--color-border)',
-                        borderRadius: '8px',
-                        color: 'var(--color-primary)',
-                        fontSize: '12.5px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                      }}
+            <AppCard title={`Deliverables Awaiting Review (${pendingSubmissions.length})`}>
+              {pendingSubmissions.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4">
+                  No pending deliverables across your teams.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {pendingSubmissions.map(({ team, contribution }) => (
+                    <div
+                      key={contribution.id}
+                      className="p-3 rounded-xl border border-[#D6E4EE] bg-white flex items-center justify-between gap-2"
                     >
-                      <FileText size={14} />
-                      Log in Ledger
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <FileCheck className="w-3.5 h-3.5 text-[#1D63ED] shrink-0" />
+                          <span className="text-xs font-bold text-[#0A2540] truncate">
+                            {contribution.title}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          {team.teamName} · By {contribution.authorName || 'Student'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setInspectSub({ team, contribution })}
+                        className="h-7 px-2.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D63ED] text-[11px] font-semibold inline-flex items-center gap-1 shrink-0"
+                      >
+                        <Eye className="w-3 h-3" /> Inspect
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </AppCard>
+          </div>
+
+          {/* 3. Absence Red Flags Section */}
+          <AppCard title={`Attendance Red Flags — 2+ Absences (${redFlags.length})`}>
+            {redFlags.length === 0 ? (
+              <p className="text-xs text-slate-500 py-3">
+                No red flags — all cohort members are regularly attending consultations.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {redFlags.map(({ team, member }) => (
+                  <div
+                    key={`${team.id}_${member.id}`}
+                    className="p-3 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-[#BE123C] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#0A2540] truncate">
+                          {member.fullName} {member.usn ? `(${member.usn})` : ''}
+                        </div>
+                        <div className="text-[11px] text-[#BE123C] font-semibold">
+                          {team.teamName} · 2+ Absences Logged
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/mentor/ledger?teamId=${team.id}`)}
+                      className="text-[11px] font-bold text-[#0F4C81] hover:underline shrink-0"
+                    >
+                      View Ledger →
                     </button>
-                  </AppCard>
+                  </div>
                 ))}
               </div>
             )}
-          </div>
+          </AppCard>
         </div>
       )}
 
       {/* Reschedule Modal */}
       <Modal
-        isOpen={rescheduleApt !== null}
+        isOpen={Boolean(rescheduleApt)}
         onClose={() => setRescheduleApt(null)}
-        title={`Reschedule Consultation — ${rescheduleApt?.teamName || ''}`}
+        title="Propose Rescheduled Slot"
       >
-        {rescheduleApt && (
-          <form onSubmit={handleRescheduleSubmit}>
-            <p style={{ margin: '0 0 16px 0', fontSize: '13px', color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
-              Propose an alternative consultation time slot to <strong>{rescheduleApt.teamName}</strong>.
-            </p>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '14px' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 700, marginBottom: '4px' }}>
-                  Proposed Date *
-                </label>
-                <input
-                  type="date"
-                  value={newDate}
-                  onChange={(e) => setNewDate(e.target.value)}
-                  required
-                  style={{
-                    width: '100%',
-                    padding: '8px 10px',
-                    borderRadius: '8px',
-                    border: '1.5px solid var(--color-border)',
-                    fontSize: '13px',
-                    outline: 'none',
-                  }}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 700, marginBottom: '4px' }}>
-                  Proposed Time *
-                </label>
-                <input
-                  type="time"
-                  value={newTime}
-                  onChange={(e) => setNewTime(e.target.value)}
-                  required
-                  style={{
-                    width: '100%',
-                    padding: '8px 10px',
-                    borderRadius: '8px',
-                    border: '1.5px solid var(--color-border)',
-                    fontSize: '13px',
-                    outline: 'none',
-                  }}
-                />
-              </div>
-            </div>
-
-            <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 700, marginBottom: '4px' }}>
-                Note to Team (Optional)
-              </label>
-              <textarea
-                rows={3}
-                value={rescheduleNotes}
-                onChange={(e) => setRescheduleNotes(e.target.value)}
-                placeholder="e.g. Please bring your phase 1 documentation..."
-                style={{
-                  width: '100%',
-                  padding: '8px 10px',
-                  borderRadius: '8px',
-                  border: '1.5px solid var(--color-border)',
-                  fontSize: '13px',
-                  outline: 'none',
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-              <button
-                type="button"
-                onClick={() => setRescheduleApt(null)}
-                style={{
-                  padding: '10px',
-                  borderRadius: '8px',
-                  background: 'transparent',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text-secondary)',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isRescheduling}
-                style={{
-                  padding: '10px',
-                  borderRadius: '8px',
-                  background: 'var(--color-primary)',
-                  color: 'white',
-                  border: 'none',
-                  fontWeight: 700,
-                  cursor: isRescheduling ? 'not-allowed' : 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  boxShadow: '0 3px 0 #07335c',
-                }}
-              >
-                {isRescheduling ? <Loader2 size={16} className="spin" /> : 'Send Proposal'}
-              </button>
-            </div>
-          </form>
-        )}
+        <form onSubmit={handleRescheduleSubmit} className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Proposed Date *</label>
+            <input
+              type="date"
+              required
+              value={newDate}
+              onChange={(e) => setNewDate(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Proposed Time *</label>
+            <input
+              type="time"
+              required
+              value={newTime}
+              onChange={(e) => setNewTime(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Mentor Note</label>
+            <textarea
+              rows={2}
+              value={rescheduleNotes}
+              onChange={(e) => setRescheduleNotes(e.target.value)}
+              placeholder="Explain the new proposed window..."
+              className="w-full p-2.5 rounded-lg border border-[#D6E4EE] text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setRescheduleApt(null)} className="btn btn-sm">
+              Cancel
+            </button>
+            <button type="submit" disabled={isRescheduling} className="btn btn-primary btn-sm">
+              {isRescheduling ? 'Sending...' : 'Send Reschedule'}
+            </button>
+          </div>
+        </form>
       </Modal>
+
+      {/* Feedback Note Modal */}
+      {feedbackTargetTeam && (
+        <FeedbackModal
+          isOpen={Boolean(feedbackTargetTeam)}
+          onClose={() => setFeedbackTargetTeam(null)}
+          teamId={feedbackTargetTeam.id}
+          teamName={feedbackTargetTeam.name}
+          onFeedbackSent={loadTriageData}
+        />
+      )}
+
+      {/* Contribution Detail Sheet */}
+      <ContributionDetailSheet
+        isOpen={Boolean(inspectSub)}
+        onClose={() => setInspectSub(null)}
+        contribution={inspectSub?.contribution || null}
+        teamName={inspectSub?.team.teamName}
+        onDeleted={loadTriageData}
+      />
     </div>
   );
 };

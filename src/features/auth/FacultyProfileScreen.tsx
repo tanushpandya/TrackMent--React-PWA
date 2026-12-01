@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { AuthService } from '../../services/auth.service';
 import { AppCard } from '../../components/common/AppCard';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 const DEPARTMENTS = [
   'Computer Science & Engineering',
@@ -37,6 +38,10 @@ export const FacultyProfileScreen: React.FC = () => {
     profile?.department || 'Computer Science & Engineering'
   );
   const [facultyCode, setFacultyCode] = useState(profile?.facultyCode || '');
+  const [privacyAccepted, setPrivacyAccepted] = useState(Boolean(profile?.privacyAccepted));
+  const [emailBroadcastsEnabled, setEmailBroadcastsEnabled] = useState(
+    profile?.emailBroadcastsEnabled ?? true
+  );
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -44,8 +49,12 @@ export const FacultyProfileScreen: React.FC = () => {
     e.preventDefault();
     const cleanCode = facultyCode.trim().toUpperCase();
 
-    if (!cleanCode) {
-      setErrorMsg('Faculty code is required.');
+    if (!/^\d{4}$/.test(cleanCode)) {
+      setErrorMsg('Faculty code must be a valid 4-digit numeric code (e.g. 1042).');
+      return;
+    }
+    if (!privacyAccepted) {
+      setErrorMsg('Please accept the Privacy Policy and Terms of Service to continue.');
       return;
     }
 
@@ -59,12 +68,16 @@ export const FacultyProfileScreen: React.FC = () => {
           fullName,
           department,
           facultyCode: cleanCode,
+          privacyAccepted,
+          emailBroadcastsEnabled,
         });
       } else {
         await AuthService.createFacultyProfile({
           fullName,
           department,
           facultyCode: cleanCode,
+          privacyAccepted,
+          emailBroadcastsEnabled,
         });
       }
 
@@ -72,12 +85,7 @@ export const FacultyProfileScreen: React.FC = () => {
       showToast('Faculty profile verified and saved.', 'success');
       navigate('/mentor/dashboard');
     } catch (err: any) {
-      const msg = err?.message || '';
-      if (msg.includes('verified_faculty') || msg.includes('allow-list')) {
-        setErrorMsg('This email is not registered on the verified faculty allow-list.');
-      } else {
-        setErrorMsg(msg || 'Failed to save faculty profile.');
-      }
+      setErrorMsg(formatUserError(err, 'Failed to save faculty profile.'));
     } finally {
       setLoading(false);
     }
@@ -149,23 +157,59 @@ export const FacultyProfileScreen: React.FC = () => {
 
           <div className="form-group">
             <label className="form-label" htmlFor="faculty-code">
-              Faculty Code / Employee ID
+              4-Digit Faculty Code
             </label>
             <input
               id="faculty-code"
               type="text"
+              inputMode="numeric"
+              maxLength={4}
               required
               value={facultyCode}
-              onChange={(e) => setFacultyCode(e.target.value.toUpperCase())}
+              onChange={(e) => setFacultyCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
               className="form-input"
-              placeholder="e.g. FAC-CS-01"
+              placeholder="e.g. 1042"
             />
             <div className="form-hint">
-              Used to match your verified status against the institutional faculty directory.
+              Enter your 4-digit institutional faculty code registered in the verified faculty directory.
             </div>
           </div>
 
-          <div style={{ marginTop: 28, display: 'flex', justifyContent: 'flex-end' }}>
+          <div className="mt-4 p-4 rounded-xl border border-[#D6E4EE] bg-slate-50/70 space-y-2.5 text-xs">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={privacyAccepted}
+                onChange={(e) => setPrivacyAccepted(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span className="text-slate-700 leading-relaxed">
+                I have read and accept the{' '}
+                <Link to="/privacy" className="text-[#1D63ED] font-semibold hover:underline">
+                  Privacy Policy
+                </Link>{' '}
+                and{' '}
+                <Link to="/terms" className="text-[#1D63ED] font-semibold hover:underline">
+                  Terms of Service
+                </Link>
+                . *
+              </span>
+            </label>
+
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-slate-700">Receive system notifications &amp; broadcast confirmations by email</span>
+              <input
+                type="checkbox"
+                checked={emailBroadcastsEnabled}
+                onChange={(e) => setEmailBroadcastsEnabled(e.target.checked)}
+              />
+            </label>
+          </div>
+
+          <div style={{ marginTop: 24, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+            <Link to="/profile/student" className="text-xs font-semibold text-[#1D63ED] hover:underline">
+              Are you a student? Switch to Student Onboarding →
+            </Link>
             <button
               type="submit"
               disabled={loading}

@@ -49,6 +49,9 @@ export const StudentDashboard: React.FC = () => {
   const [joinRequests, setJoinRequests] = useState<JoinRequestModel[]>([]);
   const [isMarksVisible, setIsMarksVisible] = useState<boolean>(true);
   const [loading, setLoading] = useState(true);
+  const [acknowledgingSummons, setAcknowledgingSummons] = useState(false);
+  const [summonsAcked, setSummonsAcked] = useState(false);
+  const [ackBanner, setAckBanner] = useState<{ by: string; text: string } | null>(null);
 
   const loadDashboardData = useCallback(async () => {
     if (!team) return;
@@ -91,7 +94,7 @@ export const StudentDashboard: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'feedback', filter: `team_id=eq.${team.id}` }, () => {
         loadDashboardData();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'evaluations', filter: `team_id=eq.${team.id}` }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'team_evaluations', filter: `team_id=eq.${team.id}` }, () => {
         loadDashboardData();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'join_requests', filter: `team_id=eq.${team.id}` }, () => {
@@ -99,8 +102,21 @@ export const StudentDashboard: React.FC = () => {
       })
       .subscribe();
 
+    const ackChannel = supabase
+      .channel(`meeting_ack_team_${team.id}`, { config: { private: true } })
+      .on('broadcast', { event: 'meeting_ack' }, ({ payload }: any) => {
+        if (payload?.acknowledged_by) {
+          setAckBanner({
+            by: payload.acknowledged_by,
+            text: payload.summons_text || 'Mentor consultation summons acknowledged.',
+          });
+        }
+      })
+      .subscribe();
+
     return () => {
       supabase.removeChannel(channel);
+      supabase.removeChannel(ackChannel);
     };
   }, [team, loadDashboardData]);
 
@@ -120,7 +136,36 @@ export const StudentDashboard: React.FC = () => {
   const hasMarks = evaluations.length > 0;
 
   const activeSummons = feedbackList.find((f) => f.feedbackType === 'MEET_ME');
-  const directives = feedbackList;
+  const directives = feedbackList.filter((f) => {
+    const text = (f.content || f.comment || '').trim();
+    if (text.startsWith('Broadcast Notice:') && f.createdAt) {
+      const ageMs = Date.now() - Date.parse(f.createdAt);
+      if (!Number.isNaN(ageMs) && ageMs > 3 * 24 * 60 * 60 * 1000) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const handleAcknowledgeSummons = async () => {
+    if (!team || !activeSummons) return;
+    setAcknowledgingSummons(true);
+    try {
+      await FeedbackService.broadcastMeetMeAck({
+        teamId: team.id,
+        acknowledgedBy: profile?.fullName || user?.email || 'Team Member',
+        mentorName: activeSummons.mentorName || mentorName,
+        summonsText: activeSummons.content || 'Mandatory consultation requested',
+        issuedAt: activeSummons.createdAt,
+      });
+      setSummonsAcked(true);
+      showToast('Summons acknowledged and team notified.', 'success');
+    } catch {
+      showToast('Could not broadcast acknowledgement.', 'error');
+    } finally {
+      setAcknowledgingSummons(false);
+    }
+  };
 
   const meetingTimeStr = upcomingMeeting
     ? new Date(upcomingMeeting.confirmedSlot || upcomingMeeting.requestedSlot).toLocaleTimeString([], {
@@ -303,7 +348,15 @@ export const StudentDashboard: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              disabled={acknowledgingSummons || summonsAcked}
+              onClick={handleAcknowledgeSummons}
+              className="h-8 px-3.5 rounded-lg border border-[#FECDD3] bg-white hover:bg-rose-50 text-[#BE123C] text-xs font-semibold transition-colors disabled:opacity-60"
+            >
+              {summonsAcked ? 'Acknowledged ✓' : acknowledgingSummons ? 'Notifying...' : 'Acknowledge & Notify Team'}
+            </button>
             <button
               onClick={() => navigate('/student/meeting')}
               className="h-8 px-3.5 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold shadow-xs transition-colors"
@@ -311,6 +364,21 @@ export const StudentDashboard: React.FC = () => {
               Review Meeting Details →
             </button>
           </div>
+        </div>
+      )}
+
+      {ackBanner && (
+        <div className="surface-card rounded-xl p-3.5 bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between gap-3 text-xs">
+          <div className="text-[#15803D] font-semibold">
+            <strong>{ackBanner.by}</strong> acknowledged the mentor summons: &quot;{ackBanner.text}&quot;
+          </div>
+          <button
+            type="button"
+            onClick={() => setAckBanner(null)}
+            className="text-[#15803D] font-bold hover:underline shrink-0"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -492,7 +560,7 @@ export const StudentDashboard: React.FC = () => {
                 </button>
 
                 <button
-                  onClick={() => navigate('/lead/recruit-students')}
+                  onClick={() => navigate('/team-formation/browse-students?isRecruitingMode=true')}
                   className="w-full p-3 rounded-xl border border-[#D6E4EE] hover:border-[#1D63ED] bg-white hover:bg-[#EFF6FF]/50 flex items-center justify-between text-left transition-colors"
                 >
                   <div>
@@ -506,13 +574,11 @@ export const StudentDashboard: React.FC = () => {
           )}
 
           {/* Authentic RVCE Academic Marks Breakdown */}
-          {isMarksVisible && (
-            <StudentAcademicMarksCard
-              evaluations={evaluations}
-              isMarksVisible={isMarksVisible}
-              loading={loading}
-            />
-          )}
+          <StudentAcademicMarksCard
+            evaluations={evaluations}
+            isMarksVisible={isMarksVisible}
+            loading={loading}
+          />
 
           {/* Institutional Project Objectives Checklist */}
           {team && (

@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ShieldCheck, Eye, EyeOff, Loader2, ArrowLeft } from 'lucide-react';
+import { ShieldCheck, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { AuthService } from '../../services/auth.service';
 import { AppCard } from '../../components/common/AppCard';
+import { validateStrongPassword } from '../../utils/auth-security';
 
 export const SetPasswordScreen: React.FC = () => {
   const { user } = useAuth();
@@ -15,16 +16,50 @@ export const SetPasswordScreen: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [stepUpVerified, setStepUpVerified] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    const checkStepUp = async () => {
+      if (!user?.id) {
+        if (mounted) setStepUpVerified(false);
+        return;
+      }
+      const ok = await AuthService.isPasswordChangeAuthorized(user.id);
+      if (mounted) setStepUpVerified(ok);
+    };
+    checkStepUp();
+    return () => {
+      mounted = false;
+    };
+  }, [user?.id]);
+
+  const handleVerifyGoogle = async () => {
+    if (!user?.id) {
+      setError('Not signed in.');
+      return;
+    }
+    setVerifying(true);
+    setError(null);
+    try {
+      await AuthService.beginPasswordChangeVerification(user.id);
+    } catch (err: any) {
+      setError(err?.message || 'Could not start Google verification.');
+      setVerifying(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (password.length < 8) {
-      setError('Use at least 8 characters');
+    if (!stepUpVerified) {
+      setError('Please verify your identity with Google before setting a password.');
       return;
     }
-    if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
-      setError('Include at least one letter and one number');
+    const policyError = validateStrongPassword(password);
+    if (policyError) {
+      setError(policyError);
       return;
     }
     if (password !== confirmPassword) {
@@ -68,9 +103,53 @@ export const SetPasswordScreen: React.FC = () => {
           <h2 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--color-text-primary)', margin: '0 0 6px 0' }}>
             Set Account Password
           </h2>
-          <p style={{ margin: '0 0 24px 0', fontSize: '13px', color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
+          <p style={{ margin: '0 0 20px 0', fontSize: '13px', color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
             Choose a password to log in directly with your RVCE email address next time.
           </p>
+
+          {!stepUpVerified ? (
+            <div
+              style={{
+                padding: '12px 14px',
+                borderRadius: '10px',
+                background: 'rgba(11, 77, 136, 0.06)',
+                border: '1px solid rgba(11, 77, 136, 0.25)',
+                marginBottom: '18px',
+                textAlign: 'left',
+              }}
+            >
+              <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--color-text-primary)', marginBottom: '4px' }}>
+                Google Step-Up Verification Required
+              </div>
+              <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginBottom: '10px', lineHeight: 1.4 }}>
+                Re-verify with your institutional Google account within the last 5 minutes before changing your password.
+              </div>
+              <button
+                type="button"
+                onClick={handleVerifyGoogle}
+                disabled={verifying}
+                className="btn btn-primary"
+                style={{ width: '100%' }}
+              >
+                {verifying ? 'Redirecting to Google...' : 'Verify with Google'}
+              </button>
+            </div>
+          ) : (
+            <div
+              style={{
+                padding: '8px 12px',
+                borderRadius: '8px',
+                background: 'rgba(16, 124, 65, 0.08)',
+                border: '1px solid rgba(16, 124, 65, 0.3)',
+                color: '#107C41',
+                fontSize: '12px',
+                fontWeight: 700,
+                marginBottom: '16px',
+              }}
+            >
+              Google verification active for this session.
+            </div>
+          )}
 
           <form onSubmit={handleSave} style={{ textAlign: 'left' }}>
             <div style={{ marginBottom: '14px' }}>
@@ -152,7 +231,7 @@ export const SetPasswordScreen: React.FC = () => {
 
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || !stepUpVerified}
               style={{
                 width: '100%',
                 height: '44px',
@@ -162,7 +241,8 @@ export const SetPasswordScreen: React.FC = () => {
                 borderRadius: '8px',
                 fontSize: '14px',
                 fontWeight: 700,
-                cursor: busy ? 'not-allowed' : 'pointer',
+                cursor: busy || !stepUpVerified ? 'not-allowed' : 'pointer',
+                opacity: busy || !stepUpVerified ? 0.65 : 1,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',

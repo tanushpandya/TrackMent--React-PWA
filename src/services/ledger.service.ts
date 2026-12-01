@@ -33,23 +33,42 @@ export class LedgerService {
     } catch (_) {}
 
     return (rows || []).map((r: any) => {
-      const attendanceList: AttendanceRecord[] = [];
-      const seenStudents = new Set<string>();
+      const existingByStudent = new Map<string, AttendanceRecord>();
 
       for (const a of r.meeting_attendance || []) {
         const studentId = (a.student_id || '').toString();
-        if (!studentId || seenStudents.has(studentId)) continue;
-        seenStudents.add(studentId);
+        if (!studentId || existingByStudent.has(studentId)) continue;
 
         const p = a.profiles || {};
         const memberInfo = currentMembers.find((m) => m.id === studentId);
 
-        attendanceList.push({
+        existingByStudent.set(studentId, {
           studentId,
           studentName: p.full_name?.trim() || memberInfo?.name || 'Student',
           usn: p.usn?.trim() || memberInfo?.usn || '',
           isPresent: a.is_present === true,
         });
+      }
+
+      // Merge current team members so newly joined members appear defaulted to present
+      const mergedAttendance: AttendanceRecord[] = [];
+      for (const cm of currentMembers) {
+        const existing = existingByStudent.get(cm.id);
+        if (existing) {
+          mergedAttendance.push(existing);
+          existingByStudent.delete(cm.id);
+        } else {
+          mergedAttendance.push({
+            studentId: cm.id,
+            studentName: cm.name,
+            usn: cm.usn,
+            isPresent: true,
+          });
+        }
+      }
+      // Include any departed/past members who had explicit attendance records
+      for (const leftover of existingByStudent.values()) {
+        mergedAttendance.push(leftover);
       }
 
       return {
@@ -58,7 +77,7 @@ export class LedgerService {
         meetingNumber: Number(r.meeting_number),
         meetingDate: r.meeting_date,
         summaryNotes: r.summary_notes || '',
-        attendance: attendanceList,
+        attendance: mergedAttendance,
       };
     });
   }
@@ -70,6 +89,27 @@ export class LedgerService {
     attendance: Record<string, boolean>; // studentId -> isPresent
     summaryNotes?: string;
   }): Promise<void> {
+    const meetingDateIso = params.meetingDate || new Date().toISOString();
+    const cleanNotes = params.summaryNotes?.trim() || '';
+
+    const { error: rpcError } = await supabase.rpc('log_mentor_meeting', {
+      p_team_id: params.teamId,
+      p_appointment_id: params.appointmentId || null,
+      p_meeting_date: meetingDateIso,
+      p_summary_notes: cleanNotes,
+      p_attendance: params.attendance || {},
+    });
+
+    if (!rpcError) return;
+
+    const isRpcMissing =
+      rpcError.code === 'PGRST202' ||
+      rpcError.code === '42883' ||
+      rpcError.message?.includes('does not exist');
+    if (!isRpcMissing) {
+      throw rpcError;
+    }
+
     const { data: last } = await supabase
       .from('meeting_ledger')
       .select('meeting_number')
@@ -86,8 +126,8 @@ export class LedgerService {
         team_id: params.teamId,
         appointment_id: params.appointmentId || null,
         meeting_number: nextNumber,
-        meeting_date: params.meetingDate || new Date().toISOString(),
-        summary_notes: params.summaryNotes?.trim() || '',
+        meeting_date: meetingDateIso,
+        summary_notes: cleanNotes,
       })
       .select('id')
       .single();
@@ -128,11 +168,14 @@ export class LedgerService {
     studentId: string;
     isPresent: boolean;
   }): Promise<void> {
-    const { error } = await supabase.from('meeting_attendance').upsert({
-      meeting_ledger_id: parseInt(params.ledgerId, 10),
-      student_id: params.studentId,
-      is_present: params.isPresent,
-    });
+    const { error } = await supabase.from('meeting_attendance').upsert(
+      {
+        meeting_ledger_id: parseInt(params.ledgerId, 10),
+        student_id: params.studentId,
+        is_present: params.isPresent,
+      },
+      { onConflict: 'meeting_ledger_id,student_id' }
+    );
     if (error) throw error;
   }
 
@@ -142,5 +185,27 @@ export class LedgerService {
     isPresent: boolean
   ): Promise<void> {
     return this.setAttendance({ ledgerId: meetingId, studentId, isPresent });
+  }
+
+  static async updateSummaryNotes(ledgerId: string, notes: string): Promise<void> {
+    const { error } = await supabase
+      .from('meeting_ledger')
+      .update({ summary_notes: notes })
+      .eq('id', parseInt(ledgerId, 10));
+    if (error) throw error;
+  }
+
+  static async fetchRedFlaggedIds(teamId: number): Promise<Set<string>> {
+    try {
+      const { data, error } = await supabase
+        .from('student_absence_redflags')
+        .select('student_id')
+        .eq('team_id', teamId)
+        .eq('is_marked_red', true);
+      if (error) return new Set();
+      return new Set((data || []).map((r: any) => String(r.student_id)));
+    } catch {
+      return new Set();
+    }
   }
 }

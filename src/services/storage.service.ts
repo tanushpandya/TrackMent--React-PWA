@@ -34,6 +34,7 @@ export class StorageService {
     const ext = this.fileExtension(fileName);
     if (['mp4', 'mov', 'mkv'].includes(ext)) return 'VIDEO';
     if (['jpg', 'jpeg', 'png'].includes(ext)) return 'IMAGE';
+    if (['zip', 'rar', '7z'].includes(ext)) return 'ARCHIVE';
     return 'DOCUMENT';
   }
 
@@ -51,22 +52,74 @@ export class StorageService {
       };
     }
 
+    if (file.size <= 0) {
+      return {
+        isValid: false,
+        errorMessage: `File "${file.name}" is empty (0 bytes).`,
+      };
+    }
+
     if (file.size > MAX_FILE_SIZE_BYTES) {
       return {
         isValid: false,
-        errorMessage: `File "${file.name}" is ${(file.size / (1024 * 1024)).toFixed(1)}MB — max allowed is 50MB.`,
+        errorMessage: `File "${file.name}" is ${(file.size / (1024 * 1024)).toFixed(1)}MB — max allowed is 35MB.`,
       };
     }
 
     return { isValid: true };
   }
 
+  static async validateFileSignature(file: File): Promise<{ isValid: boolean; errorMessage?: string }> {
+    const ext = this.fileExtension(file.name);
+    try {
+      const buf = await file.slice(0, 12).arrayBuffer();
+      const b = new Uint8Array(buf);
+      if (b.length < 4) return { isValid: true };
+      const matches = (sig: number[]) => b.length >= sig.length && sig.every((v, i) => b[i] === v);
+      if (ext === 'pdf' && !matches([0x25, 0x50, 0x44, 0x46])) {
+        return { isValid: false, errorMessage: 'File content does not match PDF signature.' };
+      }
+      if (ext === 'png' && !matches([0x89, 0x50, 0x4e, 0x47])) {
+        return { isValid: false, errorMessage: 'File content does not match PNG signature.' };
+      }
+      if ((ext === 'jpg' || ext === 'jpeg') && !matches([0xff, 0xd8, 0xff])) {
+        return { isValid: false, errorMessage: 'File content does not match JPEG signature.' };
+      }
+      if ((ext === 'docx' || ext === 'pptx') && !matches([0x50, 0x4b, 0x03, 0x04])) {
+        return { isValid: false, errorMessage: `File content does not match ${ext.toUpperCase()} archive.` };
+      }
+      if ((ext === 'doc' || ext === 'ppt') && !matches([0xd0, 0xcf, 0x11, 0xe0])) {
+        return { isValid: false, errorMessage: `File content does not match ${ext.toUpperCase()} format.` };
+      }
+      if (ext === 'mkv' && !matches([0x1a, 0x45, 0xdf, 0xa3])) {
+        return { isValid: false, errorMessage: 'File content does not match MKV container.' };
+      }
+      if (ext === 'mp4' || ext === 'mov') {
+        const hasFtyp = b.length >= 8 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70;
+        const hasMoov = b.length >= 8 && b[4] === 0x6d && b[5] === 0x6f && b[6] === 0x6f && b[7] === 0x76;
+        if (!hasFtyp && !hasMoov) {
+          return { isValid: false, errorMessage: `File content does not match ${ext.toUpperCase()} container.` };
+        }
+      }
+    } catch {
+      // Allow upload if browser refuses File.slice read; Storage RLS enforces server-side MIME rules
+    }
+    return { isValid: true };
+  }
+
   static validateReportFile(file: File): { isValid: boolean; errorMessage?: string } {
     const ext = this.fileExtension(file.name);
-    if (ext !== 'pdf') {
+    if (ext !== 'pdf' || (file.type && file.type !== 'application/pdf')) {
       return {
         isValid: false,
-        errorMessage: 'Institutional project reports must be in PDF format (.pdf).',
+        errorMessage: 'Institutional project reports must be in PDF format (.pdf / application/pdf).',
+      };
+    }
+
+    if (file.size <= 0) {
+      return {
+        isValid: false,
+        errorMessage: 'Report file cannot be empty (0 bytes).',
       };
     }
 
@@ -95,6 +148,8 @@ export class StorageService {
   }): Promise<ContributionFile> {
     const val = this.validateFile(params.file);
     if (!val.isValid) throw new Error(val.errorMessage);
+    const sigVal = await this.validateFileSignature(params.file);
+    if (!sigVal.isValid) throw new Error(sigVal.errorMessage);
 
     const ext = this.fileExtension(params.file.name);
     const baseName = params.file.name.substring(0, params.file.name.lastIndexOf('.')) || params.file.name;
@@ -147,7 +202,7 @@ export class StorageService {
     }
   }
 
-  static async getSignedUrl(storagePath: string, seconds = 3600): Promise<string> {
+  static async getSignedUrl(storagePath: string, seconds = 120): Promise<string> {
     return fastCache.dedupeSignedUrl(`proof_${storagePath}`, async () => {
       const { data, error } = await supabase.storage
         .from(PROOFS_BUCKET)
@@ -160,11 +215,11 @@ export class StorageService {
     });
   }
 
-  static async getProofSignedUrl(storagePath: string, seconds = 3600): Promise<string> {
+  static async getProofSignedUrl(storagePath: string, seconds = 120): Promise<string> {
     return this.getSignedUrl(storagePath, seconds);
   }
 
-  static async getReportSignedUrl(storagePath: string, seconds = 3600): Promise<string> {
+  static async getReportSignedUrl(storagePath: string, seconds = 120): Promise<string> {
     return fastCache.dedupeSignedUrl(`report_${storagePath}`, async () => {
       const { data, error } = await supabase.storage
         .from(REPORTS_BUCKET)

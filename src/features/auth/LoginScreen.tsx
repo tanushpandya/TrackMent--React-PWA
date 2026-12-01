@@ -363,7 +363,7 @@ export const LoginScreen: React.FC = () => {
           Protected by RVCE Single Sign-On and Database Row-Level Security.
         </div>
 
-        <div style={{ marginTop: 14, textAlign: 'center' }}>
+        <div style={{ marginTop: 14, textAlign: 'center' }} className="space-y-2">
           <Link
             to="/manual"
             style={{
@@ -378,6 +378,19 @@ export const LoginScreen: React.FC = () => {
           >
             Read User Manual &amp; Grading Rubrics
           </Link>
+          <div className="flex items-center justify-center gap-3 text-[11px] text-slate-500 font-medium">
+            <Link to="/privacy" className="hover:text-[#1D63ED] hover:underline">
+              Privacy Policy
+            </Link>
+            <span>•</span>
+            <Link to="/terms" className="hover:text-[#1D63ED] hover:underline">
+              Terms of Service
+            </Link>
+            <span>•</span>
+            <Link to="/delete-account" className="hover:text-[#BE123C] hover:underline">
+              Account Deletion
+            </Link>
+          </div>
         </div>
       </div>
     </div>

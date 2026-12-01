@@ -1,5 +1,12 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { Vote, CheckCircle, XCircle, ThumbsUp, ThumbsDown, MessageSquare } from 'lucide-react';
+import {
+  Vote,
+  ThumbsUp,
+  ThumbsDown,
+  ExternalLink,
+  Paperclip,
+  Eye,
+} from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
@@ -9,7 +16,10 @@ import { PageHeader } from '../../components/common/PageHeader';
 import { AppCard } from '../../components/common/AppCard';
 import { StatusPill } from '../../components/common/StatusPill';
 import { Modal } from '../../components/common/Modal';
+import { ContributionDetailSheet } from '../../components/common/ContributionDetailSheet';
 import { MascotCompanionBanner } from '../../components/mascot/MascotCompanionBanner';
+import { sanitizeExternalUrl } from '../../utils/url';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 export const LeaderVotesScreen: React.FC = () => {
   const { user } = useAuth();
@@ -22,6 +32,7 @@ export const LeaderVotesScreen: React.FC = () => {
 
   // Voting Modal state
   const [activeContrib, setActiveContrib] = useState<ContributionModel | null>(null);
+  const [inspectContrib, setInspectContrib] = useState<ContributionModel | null>(null);
   const [voteVerdict, setVoteVerdict] = useState<'CONFIRMED' | 'REJECTED'>('CONFIRMED');
   const [rejectionReason, setRejectionReason] = useState('');
   const [votingLoading, setVotingLoading] = useState(false);
@@ -70,7 +81,7 @@ export const LeaderVotesScreen: React.FC = () => {
       setRejectionReason('');
       loadData();
     } catch (e: any) {
-      showToast(e?.message || 'Failed to record vote.', 'error');
+      showToast(formatUserError(e, 'Failed to record vote.'), 'error');
     } finally {
       setVotingLoading(false);
     }
@@ -171,6 +182,69 @@ export const LeaderVotesScreen: React.FC = () => {
                     {c.description}
                   </p>
 
+                  {/* Sanitized Proof Links */}
+                  {(c.links || c.proof_links || []).length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                      {(c.links || c.proof_links || [])
+                        .map((l) => sanitizeExternalUrl(l))
+                        .filter((href): href is string => Boolean(href))
+                        .map((safeHref, idx) => (
+                          <a
+                            key={idx}
+                            href={safeHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '3px 8px',
+                              borderRadius: 6,
+                              background: '#F4FAFC',
+                              border: '1px solid #D5E8EF',
+                              color: '#0B4D88',
+                              fontSize: 11,
+                              textDecoration: 'none',
+                            }}
+                          >
+                            <ExternalLink size={11} />
+                            <span style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {safeHref}
+                            </span>
+                          </a>
+                        ))}
+                    </div>
+                  )}
+
+                  {/* Uploaded Proof Files */}
+                  {c.files && c.files.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                      {c.files.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setInspectContrib(c)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            padding: '4px 9px',
+                            borderRadius: 6,
+                            background: '#EFF6FF',
+                            border: '1px solid #BFDBFE',
+                            color: '#1D63ED',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Paperclip size={11} />
+                          <span>{f.fileName}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {/* Vote Tally */}
                   <div
                     style={{
@@ -185,7 +259,7 @@ export const LeaderVotesScreen: React.FC = () => {
                       marginTop: 12,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 16, fontSize: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 16, fontSize: 12, flexWrap: 'wrap' }}>
                       <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: '#328F81', fontWeight: 800 }}>
                         <ThumbsUp size={14} /> {confirms} Confirmed (Need 2)
                       </span>
@@ -197,6 +271,23 @@ export const LeaderVotesScreen: React.FC = () => {
                           Your vote: <strong>{myVote.verdict}</strong>
                         </span>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setInspectContrib(c)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#0B4D88',
+                          fontWeight: 700,
+                          fontSize: 12,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        <Eye size={13} /> Inspect Proofs
+                      </button>
                     </div>
 
                     {!isLeader && c.status === 'PENDING' && (
@@ -324,6 +415,14 @@ export const LeaderVotesScreen: React.FC = () => {
           </button>
         </div>
       </Modal>
+
+      <ContributionDetailSheet
+        isOpen={Boolean(inspectContrib)}
+        onClose={() => setInspectContrib(null)}
+        contribution={inspectContrib}
+        teamName={team?.teamName}
+        onDeleted={loadData}
+      />
     </div>
   );
 };

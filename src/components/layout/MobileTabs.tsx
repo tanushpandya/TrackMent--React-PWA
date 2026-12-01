@@ -1,8 +1,9 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, CheckCircle2, Calendar, Users, Layers, Clock, FileText, User } from 'lucide-react';
+import { LayoutDashboard, CheckCircle2, Calendar, Users, Layers, Clock, FileText, User, Sparkles } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
+import { isMentorAiFeatureEnabled } from '../../services/mentor-ai.service';
 
 export const MobileTabs: React.FC = () => {
   const { profile, isMentor, isLead } = useAuth();
@@ -14,13 +15,17 @@ export const MobileTabs: React.FC = () => {
 
   const getTabs = () => {
     if (isMentor) {
-      return [
+      const mentorTabs = [
         { label: 'Teams', to: '/mentor/dashboard', icon: LayoutDashboard },
         { label: 'Schedule', to: '/mentor/queue-monitor', icon: Calendar },
         { label: 'Requests', to: '/mentor/triage', icon: Clock },
         { label: 'Ledger', to: '/mentor/ledger', icon: Layers },
-        { label: 'Profile', to: '/profile/edit', icon: User },
       ];
+      if (isMentorAiFeatureEnabled()) {
+        mentorTabs.push({ label: 'AI Bot', to: '/mentor/ai-assistant', icon: Sparkles });
+      }
+      mentorTabs.push({ label: 'Profile', to: '/profile/edit', icon: User });
+      return mentorTabs;
     }
     if (isLeader) {
       return [

@@ -1,136 +1,141 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
+  Eye,
+  EyeOff,
   Award,
-  BookOpen,
-  Calendar,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
+  XCircle,
   Clock,
   ExternalLink,
-  FileText,
-  Loader2,
   Mail,
-  MessageSquare,
-  ShieldCheck,
-  ThumbsUp,
-  Trash2,
-  User,
-  UserCheck,
-  Users,
   Send,
   Plus,
+  Loader2,
+  Paperclip,
+  AlertTriangle,
+  Pencil,
+  Check,
+  X,
+  User,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { TeamService } from '../../services/team.service';
 import { ContributionService } from '../../services/contribution.service';
 import { FeedbackService } from '../../services/feedback.service';
+import { LedgerService } from '../../services/ledger.service';
+import { supabase } from '../../services/supabase';
 import {
   TeamModel,
   ProfileModel,
   ContributionModel,
   FeedbackModel,
   TeamEvaluation,
+  MeetingLedgerEntry,
+  AttendanceRecord,
 } from '../../types';
-import { ObjectivesChecklistWidget } from '../../components/dashboard/ObjectivesChecklistWidget';
-import { TeamReportSubmissionCard } from '../../components/common/TeamReportSubmissionCard';
-import { MentorGanttChart } from './MentorGanttChart';
 import { CohortMarksDialog } from './CohortMarksDialog';
 import { IndividualMemberMarksDialog } from './IndividualMemberMarksDialog';
+import { MentorGanttChart } from './MentorGanttChart';
+import { TeamReportSubmissionCard } from '../../components/common/TeamReportSubmissionCard';
+import { ContributionDetailSheet } from '../../components/common/ContributionDetailSheet';
+import { ProfileViewSheet } from '../../components/common/ProfileViewSheet';
+import { sanitizeExternalUrl } from '../../utils/url';
+import { formatUserError } from '../../utils/errorSanitizer';
 
-interface MeetingLog {
-  id: number;
-  date: string;
-  remarks: string;
-  attendance: Record<string, boolean>;
-}
+const findPhaseEval = (evals: TeamEvaluation[], phaseNum: 1 | 2 | 3): TeamEvaluation | undefined =>
+  evals.find((e) => {
+    const n = (e.phaseName || '').toLowerCase();
+    if (phaseNum === 1) return n.includes('1') || n.includes('synopsis') || n.includes('arch');
+    if (phaseNum === 2) return n.includes('2') || n.includes('milestone');
+    return n.includes('3') || n.includes('final') || n.includes('defense') || n.includes('cie') || n.includes('viva');
+  });
 
 export const TeamInformationView: React.FC = () => {
   const [searchParams] = useSearchParams();
   const teamIdParam = searchParams.get('teamId');
-  const navigate = useNavigate();
-  const { user } = useAuth();
-  const { showToast } = useToast();
-
   const teamId = teamIdParam ? parseInt(teamIdParam, 10) : null;
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'submissions' | 'ledger' | 'gantt'>('overview');
+  const { user } = useAuth();
+  const { showToast } = useToast();
+  const navigate = useNavigate();
+
   const [team, setTeam] = useState<TeamModel | null>(null);
   const [members, setMembers] = useState<ProfileModel[]>([]);
   const [contributions, setContributions] = useState<ContributionModel[]>([]);
-  const [feedbackList, setFeedbackList] = useState<FeedbackModel[]>([]);
+  const [feedback, setFeedback] = useState<FeedbackModel[]>([]);
   const [evaluations, setEvaluations] = useState<TeamEvaluation[]>([]);
+  const [ledgerEntries, setLedgerEntries] = useState<MeetingLedgerEntry[]>([]);
+  const [redFlaggedIds, setRedFlaggedIds] = useState<Set<string>>(new Set());
+  const [isMarksVisible, setIsMarksVisible] = useState(false);
+  const [updatingMarksVis, setUpdatingMarksVis] = useState(false);
   const [loading, setLoading] = useState(true);
 
+  const [activeTab, setActiveTab] = useState<'overview' | 'submissions' | 'ledger' | 'gantt'>('overview');
   const [abstractExpanded, setAbstractExpanded] = useState(false);
-  const [submissionFilter, setSubmissionFilter] = useState<'all' | 'date' | 'usn'>('all');
 
-  // Directives form
-  const [newDirectiveType, setNewDirectiveType] = useState('Feedback');
+  // Tab 2: Submissions & Directives state
+  const [submissionFilter, setSubmissionFilter] = useState<'all' | 'confirmed' | 'pending' | 'rejected'>('all');
+  const [submissionSort, setSubmissionSort] = useState<'date' | 'usn'>('date');
+  const [newDirectiveType, setNewDirectiveType] = useState<'COMMENT' | 'THUMBS_UP' | 'MEET_ME'>('COMMENT');
   const [newDirectiveText, setNewDirectiveText] = useState('');
+  const [sendEmailFlag, setSendEmailFlag] = useState(true);
   const [isSendingDirective, setIsSendingDirective] = useState(false);
 
-  // Dialog states
-  const [isCohortMarksOpen, setIsCohortMarksOpen] = useState(false);
-  const [selectedMemberForMarks, setSelectedMemberForMarks] = useState<ProfileModel | null>(null);
-  const [isReleaseModalOpen, setIsReleaseModalOpen] = useState(false);
-  const [isReleasing, setIsReleasing] = useState(false);
-
-  // Ledger state (starts empty; populated by mentor logs)
-  const [meetings, setMeetings] = useState<MeetingLog[]>([]);
-
+  // Tab 3: Ledger state
   const [isLogMeetingModalOpen, setIsLogMeetingModalOpen] = useState(false);
   const [newMeetingDate, setNewMeetingDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [newMeetingRemarks, setNewMeetingRemarks] = useState('');
   const [newMeetingAttendance, setNewMeetingAttendance] = useState<Record<string, boolean>>({});
+  const [isSavingMeeting, setIsSavingMeeting] = useState(false);
+  const [togglingAttendanceKey, setTogglingAttendanceKey] = useState<string | null>(null);
+  const [editingNoteLedgerId, setEditingNoteLedgerId] = useState<string | null>(null);
+  const [draftLedgerNote, setDraftLedgerNote] = useState('');
+
+  // Sheets & Modals
+  const [isCohortMarksOpen, setIsCohortMarksOpen] = useState(false);
+  const [selectedMemberForMarks, setSelectedMemberForMarks] = useState<ProfileModel | null>(null);
+  const [inspectContrib, setInspectContrib] = useState<ContributionModel | null>(null);
+  const [inspectProfile, setInspectProfile] = useState<ProfileModel | null>(null);
 
   const loadAllData = useCallback(async () => {
-    if (!teamId) return;
+    if (!teamId) {
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
-      const [teamData, roster, contribs, feed, evals] = await Promise.all([
-        TeamService.fetchTeamById(teamId),
-        TeamService.fetchTeamMembers(teamId),
-        ContributionService.fetchTeamContributions(teamId),
-        FeedbackService.fetchTeamFeedback(teamId),
-        TeamService.fetchTeamEvaluations(teamId),
-      ]);
-      setTeam(teamData);
-      setMembers(roster);
-      setContributions(contribs);
-      setFeedbackList(feed);
-      const cleanEvals = evals.filter((e: any) => {
-        const p = (e.phaseName || '').toLowerCase().trim();
-        return (
-          p &&
-          !p.startsWith('__') &&
-          !p.includes('visibility') &&
-          !p.includes('dummy') &&
-          !p.includes('mock') &&
-          !p.includes('test') &&
-          !p.includes('demo')
-        );
-      });
-      setEvaluations(cleanEvals);
+      const [teamData, rosterData, contribData, feedbackData, evalData, visData, ledgerData, flags] =
+        await Promise.all([
+          TeamService.fetchTeamById(teamId),
+          TeamService.fetchTeamMembers(teamId),
+          ContributionService.fetchForTeam(teamId),
+          FeedbackService.fetchTeamFeedback(teamId),
+          TeamService.fetchTeamEvaluations(teamId),
+          TeamService.fetchMarksVisibility(teamId),
+          LedgerService.fetchLedger(teamId),
+          LedgerService.fetchRedFlaggedIds(teamId),
+        ]);
 
-      // Initialize default attendance for roster
-      if (roster.length > 0) {
-        setMeetings((prev) =>
-          prev.map((m) => {
-            const att: Record<string, boolean> = {};
-            roster.forEach((mem) => {
-              att[mem.usn || mem.fullName] = true;
-            });
-            return { ...m, attendance: { ...att, ...m.attendance } };
-          })
-        );
-      }
+      setTeam(teamData);
+      setMembers(rosterData);
+      setContributions(contribData);
+      setFeedback(feedbackData);
+      setEvaluations(evalData);
+      setIsMarksVisible(visData);
+      setLedgerEntries(ledgerData);
+      setRedFlaggedIds(flags);
+
+      const defaultAtt: Record<string, boolean> = {};
+      rosterData.forEach((m: ProfileModel) => {
+        defaultAtt[m.id] = true;
+      });
+      setNewMeetingAttendance(defaultAtt);
     } catch (e) {
-      console.error('Failed to load team data:', e);
-      showToast('Could not load team details', 'error');
+      console.error('Error loading team workspace:', e);
+      showToast('Failed to load team details', 'error');
     } finally {
       setLoading(false);
     }
@@ -138,477 +143,460 @@ export const TeamInformationView: React.FC = () => {
 
   useEffect(() => {
     loadAllData();
-  }, [loadAllData]);
+    if (!teamId) return;
 
-  const handleReleaseTeam = async () => {
+    const channel = supabase
+      .channel(`realtime:mentor_team_view_${teamId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'team_evaluations', filter: `team_id=eq.${teamId}` },
+        () => loadAllData()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'contributions', filter: `team_id=eq.${teamId}` },
+        () => loadAllData()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'meeting_ledger', filter: `team_id=eq.${teamId}` },
+        () => loadAllData()
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [teamId, loadAllData]);
+
+  const handleToggleMarksVisibility = async () => {
     if (!team) return;
-    setIsReleasing(true);
+    setUpdatingMarksVis(true);
+    const nextState = !isMarksVisible;
     try {
-      await TeamService.abandonTeam(team.id);
-      showToast(`Mentorship released for ${team.teamName}.`, 'info');
-      setIsReleaseModalOpen(false);
-      navigate('/mentor/dashboard');
+      await TeamService.setMarksVisibilityForTeams([team.id], nextState);
+      setIsMarksVisible(nextState);
+      showToast(
+        nextState ? 'Marks are now VISIBLE to this team.' : 'Marks are now HIDDEN from this team.',
+        'success'
+      );
     } catch (e: any) {
-      showToast(e?.message || 'Could not release team.', 'error');
+      showToast(formatUserError(e, 'Could not update marks visibility.'), 'error');
     } finally {
-      setIsReleasing(false);
+      setUpdatingMarksVis(false);
     }
   };
 
-  const handleSendDirective = async () => {
-    if (!newDirectiveText.trim()) {
-      showToast('Please enter directive or feedback content', 'error');
+  const handleSendDirective = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!team || !user) return;
+    const text = newDirectiveText.trim();
+    if (newDirectiveType === 'COMMENT' && !text) {
+      showToast('Please enter directive feedback text.', 'error');
       return;
     }
-    if (!team || !user) return;
 
     setIsSendingDirective(true);
     try {
-      await FeedbackService.createFeedback({
+      await FeedbackService.submit({
         teamId: team.id,
         mentorId: user.id,
-        comment: newDirectiveText.trim(),
-        directiveType: newDirectiveType,
+        feedbackType: newDirectiveType,
+        content:
+          text ||
+          (newDirectiveType === 'MEET_ME'
+            ? 'Please schedule a review meeting at the department office.'
+            : 'Great work on your latest milestone!'),
+        sendEmailNotification: sendEmailFlag,
       });
-
-      showToast('Directive sent to team lead and roster.', 'success');
       setNewDirectiveText('');
-      const updated = await FeedbackService.fetchTeamFeedback(team.id);
-      setFeedbackList(updated);
-    } catch (e: any) {
-      showToast(e?.message || 'Failed to submit directive', 'error');
+      showToast('Directive published to team!', 'success');
+      await loadAllData();
+    } catch (err: any) {
+      showToast(formatUserError(err, 'Failed to publish directive.'), 'error');
     } finally {
       setIsSendingDirective(false);
     }
   };
 
-  const toggleAttendance = (meetingId: number, memberKey: string) => {
-    setMeetings((prev) =>
-      prev.map((m) => {
-        if (m.id !== meetingId) return m;
-        return {
-          ...m,
-          attendance: {
-            ...m.attendance,
-            [memberKey]: !m.attendance[memberKey],
-          },
-        };
-      })
-    );
-    showToast('Attendance updated', 'info');
+  const handleOpenMailto = async () => {
+    if (!team) return;
+    try {
+      const emails = await FeedbackService.fetchTeamMenteeEmails(team.id);
+      if (emails.length === 0) {
+        showToast('No verified student email addresses found for this team.', 'info');
+        return;
+      }
+      const subject = encodeURIComponent(`TrackMent Update — ${team.teamName}`);
+      window.location.href = `mailto:?bcc=${encodeURIComponent(emails.join(','))}&subject=${subject}`;
+    } catch (e: any) {
+      showToast(formatUserError(e, 'Could not fetch team email addresses.'), 'error');
+    }
   };
 
-  const handleSaveMeetingNotes = (meetingId: number, notes: string) => {
-    setMeetings((prev) =>
-      prev.map((m) => (m.id === meetingId ? { ...m, remarks: notes } : m))
-    );
-    showToast('Meeting notes updated and saved', 'success');
-  };
-
-  const handleCreateMeetingLog = () => {
+  const handleCreateMeetingLog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!team) return;
     if (!newMeetingRemarks.trim()) {
-      showToast('Please enter meeting agenda / mentor remarks', 'error');
+      showToast('Please enter meeting summary notes.', 'error');
       return;
     }
-    const newLog: MeetingLog = {
-      id: meetings.length + 1,
-      date: newMeetingDate,
-      remarks: newMeetingRemarks.trim(),
-      attendance: { ...newMeetingAttendance },
-    };
-    setMeetings((prev) => [newLog, ...prev]);
-    setIsLogMeetingModalOpen(false);
-    setNewMeetingRemarks('');
-    showToast('New meeting entry logged into ledger!', 'success');
+    setIsSavingMeeting(true);
+    try {
+      await LedgerService.logMeeting({
+        teamId: team.id,
+        meetingDate: new Date(newMeetingDate).toISOString(),
+        summaryNotes: newMeetingRemarks.trim(),
+        attendance: newMeetingAttendance,
+      });
+      setNewMeetingRemarks('');
+      setIsLogMeetingModalOpen(false);
+      showToast('Consultation session saved to official ledger!', 'success');
+      await loadAllData();
+    } catch (err: any) {
+      showToast(formatUserError(err, 'Could not log meeting session.'), 'error');
+    } finally {
+      setIsSavingMeeting(false);
+    }
   };
 
-  if (!teamId || (!loading && !team)) {
+  const handleToggleAttendance = async (ledgerId: string, studentId: string, curr: boolean) => {
+    const key = `${ledgerId}_${studentId}`;
+    setTogglingAttendanceKey(key);
+    try {
+      await LedgerService.setAttendance({
+        ledgerId,
+        studentId,
+        isPresent: !curr,
+      });
+      await loadAllData();
+    } catch (e: any) {
+      showToast(formatUserError(e, 'Could not update attendance.'), 'error');
+    } finally {
+      setTogglingAttendanceKey(null);
+    }
+  };
+
+  const handleSaveSummaryNote = async (ledgerId: string) => {
+    if (!draftLedgerNote.trim()) {
+      showToast('Summary notes cannot be empty.', 'error');
+      return;
+    }
+    try {
+      await LedgerService.updateSummaryNotes(ledgerId, draftLedgerNote.trim());
+      setEditingNoteLedgerId(null);
+      showToast('Meeting summary notes saved.', 'success');
+      await loadAllData();
+    } catch (e: any) {
+      showToast(formatUserError(e, 'Failed to save notes.'), 'error');
+    }
+  };
+
+  const p1Eval = useMemo(() => findPhaseEval(evaluations, 1), [evaluations]);
+  const p2Eval = useMemo(() => findPhaseEval(evaluations, 2), [evaluations]);
+  const p3Eval = useMemo(() => findPhaseEval(evaluations, 3), [evaluations]);
+  const p1Score = p1Eval?.totalMarks ?? null;
+  const p2Score = p2Eval?.totalMarks ?? null;
+  const p3Score = p3Eval?.totalMarks ?? null;
+  const totalEarned = (p1Score ?? 0) + (p2Score ?? 0) + (p3Score ?? 0);
+  const maxTotal = (p1Eval?.maxMarks ?? 40) + (p2Eval?.maxMarks ?? 60) + (p3Eval?.maxMarks ?? 100);
+
+  const usnByAuthorId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of members) map.set(m.id, m.usn || '');
+    return map;
+  }, [members]);
+
+  const filteredAndSortedContributions = useMemo(() => {
+    const list = contributions.filter((c) => {
+      if (submissionFilter === 'confirmed') return c.status === 'CONFIRMED';
+      if (submissionFilter === 'pending') return c.status === 'PENDING';
+      if (submissionFilter === 'rejected') return c.status === 'REJECTED';
+      return true;
+    });
+    return [...list].sort((a, b) => {
+      if (submissionSort === 'usn') {
+        const uA = usnByAuthorId.get(a.authorId) || a.authorName || '';
+        const uB = usnByAuthorId.get(b.authorId) || b.authorName || '';
+        return uA.localeCompare(uB);
+      }
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    });
+  }, [contributions, submissionFilter, submissionSort, usnByAuthorId]);
+
+  const verifiedCount = contributions.filter((c) => c.status === 'CONFIRMED').length;
+
+  if (loading && !team) {
     return (
-      <div className="max-w-[1440px] mx-auto px-4 py-16 text-center space-y-3">
-        <p className="text-slate-500 text-sm">Team not found or invalid team ID.</p>
-        <button
-          onClick={() => navigate('/mentor/dashboard')}
-          className="h-9 px-4 rounded-lg bg-[#1D63ED] text-white text-xs font-semibold hover:bg-[#1752C9] transition-colors"
-        >
-          Back to Dashboard
+      <div className="py-20 text-center text-slate-500">
+        <Loader2 className="w-7 h-7 animate-spin mx-auto text-[#1D63ED] mb-2" />
+        <p className="text-xs font-semibold">Loading team workspace...</p>
+      </div>
+    );
+  }
+
+  if (!team) {
+    return (
+      <div className="max-w-xl mx-auto py-16 text-center space-y-3">
+        <p className="text-sm font-bold text-[#0A2540]">Team not found or access restricted.</p>
+        <button type="button" onClick={() => navigate('/mentor/dashboard')} className="btn btn-primary btn-sm">
+          Back to Mentor Dashboard
         </button>
       </div>
     );
   }
 
-  if (loading || !team) {
-    return (
-      <div className="max-w-[1440px] mx-auto px-4 py-24 text-center space-y-3 text-slate-500">
-        <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#1D63ED]" />
-        <div className="text-sm font-medium">Loading team workspace...</div>
-      </div>
-    );
-  }
-
-  const verifiedContributions = contributions.filter((c) => c.status === 'CONFIRMED');
-
-  const p1Score = 38;
-  const p2Score = 84;
-  const p3Score = null;
-  const totalEarned = p1Score + p2Score;
-  const maxTotal = 200;
-
-  const deliverables = [
-    { title: 'Project Synopsis & Scope Document', phase: 'Phase 1', uploaded: true, format: 'PDF', date: '14 Nov 2026' },
-    { title: 'Architectural Blueprint & Dataflow Diagram', phase: 'Phase 2', uploaded: true, format: 'PDF', date: '18 Nov 2026' },
-    { title: 'Simulation Test Bench & Validation Suite', phase: 'Phase 2', uploaded: true, format: 'PDF', date: '20 Nov 2026' },
-    { title: 'Final Comprehensive Project Defense Thesis', phase: 'Phase 3', uploaded: false, format: 'PDF', date: 'Pending' },
-  ];
-
-  const sortedContributions = [...verifiedContributions];
-  if (submissionFilter === 'date') {
-    sortedContributions.sort(
-      (a, b) =>
-        new Date(b.created_at || b.createdAt || 0).getTime() -
-        new Date(a.created_at || a.createdAt || 0).getTime()
-    );
-  }
-
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
-      {/* Top Workspace Header */}
-      <div className="surface-card rounded-xl px-5 pt-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <button
-                onClick={() => navigate('/mentor/dashboard')}
-                className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-[#0A2540] text-xs font-semibold inline-flex items-center gap-1 transition-colors"
-              >
-                <span>← Assigned Teams</span>
-              </button>
-              <span className="px-2.5 py-0.5 rounded-md bg-[#EFF6FF] text-[#1D63ED] border border-[#BFDBFE] text-xs font-semibold">
-                Track: {team.theme || 'Artificial Intelligence'}
-              </span>
-              <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold">
-                Branch: {team.branch || 'CSE'}
-              </span>
-              <span className="px-2.5 py-0.5 rounded-md bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0] text-xs font-semibold">
-                Verified Only
-              </span>
-            </div>
-            <div className="pt-1">
-              <h1 className="text-xl font-bold text-[#0A2540] tracking-tight">{team.teamName}</h1>
-              <p className="text-[13px] text-slate-600 font-medium mt-0.5">{team.projectTitle}</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
+      {/* Top Breadcrumb + Hero Header */}
+      <div className="surface-card rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
-              onClick={() => navigate('/mentor/queue-monitor')}
-              className="h-9 px-3.5 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-[#0A2540] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              type="button"
+              onClick={() => navigate('/mentor/dashboard')}
+              className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0A2540] inline-flex items-center gap-1"
             >
-              <Calendar className="w-3.5 h-3.5 text-[#1D63ED]" />
-              <span>Schedule Review</span>
+              <ArrowLeft className="w-3.5 h-3.5" /> Assigned Teams
             </button>
+            <span className="px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D63ED] text-[11px] font-bold font-mono">
+              {team.teamCode}
+            </span>
+            {team.theme && (
+              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                {team.theme}
+              </span>
+            )}
+            {team.branch && (
+              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                {team.branch}
+              </span>
+            )}
           </div>
+          <h1 className="text-xl font-bold text-[#0A2540]">{team.teamName}</h1>
+          <p className="text-xs text-slate-600">{team.projectTitle}</p>
         </div>
 
-        {/* Horizontal Desktop Underline Navigation */}
-        <div className="flex items-center gap-6 border-t border-slate-100 -mb-px overflow-x-auto">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {/* Per-Team Marks Visibility Toggle */}
           <button
-            onClick={() => setActiveTab('overview')}
-            className={`py-3 text-[13px] whitespace-nowrap border-b-2 transition-colors ${
-              activeTab === 'overview'
-                ? 'border-[#1D63ED] text-[#1D63ED] font-bold'
-                : 'border-transparent text-slate-500 hover:text-[#0A2540] font-medium'
+            type="button"
+            disabled={updatingMarksVis}
+            onClick={handleToggleMarksVisibility}
+            className={`h-9 px-3.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+              isMarksVisible
+                ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#15803D]'
+                : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
             }`}
           >
-            1. Overview &amp; Evaluation
+            {isMarksVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            <span>{isMarksVisible ? 'Marks Visible to Team' : 'Marks Hidden'}</span>
           </button>
+
           <button
-            onClick={() => setActiveTab('submissions')}
-            className={`py-3 text-[13px] whitespace-nowrap border-b-2 transition-colors ${
-              activeTab === 'submissions'
-                ? 'border-[#1D63ED] text-[#1D63ED] font-bold'
-                : 'border-transparent text-slate-500 hover:text-[#0A2540] font-medium'
-            }`}
+            type="button"
+            onClick={() => setIsCohortMarksOpen(true)}
+            className="h-9 px-4 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold inline-flex items-center gap-1.5"
           >
-            2. Submissions &amp; Directives ({verifiedContributions.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('ledger')}
-            className={`py-3 text-[13px] whitespace-nowrap border-b-2 transition-colors ${
-              activeTab === 'ledger'
-                ? 'border-[#1D63ED] text-[#1D63ED] font-bold'
-                : 'border-transparent text-slate-500 hover:text-[#0A2540] font-medium'
-            }`}
-          >
-            3. Entry Ledger ({meetings.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('gantt')}
-            className={`py-3 text-[13px] whitespace-nowrap border-b-2 transition-colors ${
-              activeTab === 'gantt'
-                ? 'border-[#1D63ED] text-[#1D63ED] font-bold'
-                : 'border-transparent text-slate-500 hover:text-[#0A2540] font-medium'
-            }`}
-          >
-            4. Phase Gantt Timeline
+            <Award className="w-3.5 h-3.5" />
+            <span>Grade Cohort Marks</span>
           </button>
         </div>
+      </div>
+
+      {/* Navigation Tabs */}
+      <div className="border-b border-[#D6E4EE] flex items-center gap-6 overflow-x-auto px-1">
+        <button
+          type="button"
+          onClick={() => setActiveTab('overview')}
+          className={`py-3 text-[13px] whitespace-nowrap border-b-2 transition-colors ${
+            activeTab === 'overview'
+              ? 'border-[#1D63ED] text-[#1D63ED] font-bold'
+              : 'border-transparent text-slate-500 hover:text-[#0A2540] font-medium'
+          }`}
+        >
+          1. Overview &amp; Evaluation
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('submissions')}
+          className={`py-3 text-[13px] whitespace-nowrap border-b-2 transition-colors ${
+            activeTab === 'submissions'
+              ? 'border-[#1D63ED] text-[#1D63ED] font-bold'
+              : 'border-transparent text-slate-500 hover:text-[#0A2540] font-medium'
+          }`}
+        >
+          2. Submissions &amp; Directives ({contributions.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('ledger')}
+          className={`py-3 text-[13px] whitespace-nowrap border-b-2 transition-colors ${
+            activeTab === 'ledger'
+              ? 'border-[#1D63ED] text-[#1D63ED] font-bold'
+              : 'border-transparent text-slate-500 hover:text-[#0A2540] font-medium'
+          }`}
+        >
+          3. Entry Ledger ({ledgerEntries.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('gantt')}
+          className={`py-3 text-[13px] whitespace-nowrap border-b-2 transition-colors ${
+            activeTab === 'gantt'
+              ? 'border-[#1D63ED] text-[#1D63ED] font-bold'
+              : 'border-transparent text-slate-500 hover:text-[#0A2540] font-medium'
+          }`}
+        >
+          4. Phase Gantt Timeline
+        </button>
       </div>
 
       {/* ── TAB 1: OVERVIEW & EVALUATION ── */}
       {activeTab === 'overview' && (
-        <div className="space-y-5">
-          {/* Official RVCE Team Reports */}
-          {team && (
-            <TeamReportSubmissionCard
-              team={team}
-              isLeader={false}
-            />
-          )}
-          {/* 2-Column Desktop Grid (7 cols / 5 cols) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Left Column (7 cols): Abstract & Deliverables */}
-            <div className="lg:col-span-7 space-y-5">
-              {/* Project Abstract & Objectives Card */}
-              <div className="surface-card rounded-xl p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    Project Abstract &amp; Objectives
-                  </div>
-                  <button
-                    onClick={() => setAbstractExpanded(!abstractExpanded)}
-                    className="text-xs font-semibold text-[#1D63ED] hover:underline"
-                  >
-                    {abstractExpanded ? 'Show Compact' : 'Expand Details'}
-                  </button>
-                </div>
-
-                <p className="text-[13px] text-slate-700 leading-relaxed">
-                  {team.projectGist ||
-                    'Sentinel X is an AI-driven intrusion detection and threat investigation framework that ingests high-volume network flow data to classify benign traffic from complex cyber attacks across binary and multi-class domains. Pairing leak-free pre-processing with explainable AI.'}
-                </p>
-
-                {/* Interactive Objectives Checklist (Synced) */}
-                <div className="pt-3 border-t border-slate-100">
-                  <ObjectivesChecklistWidget team={team} isLeader={false} />
-                </div>
-              </div>
-
-              {/* Project Reports & Deliverables Card */}
-              <div className="surface-card rounded-xl p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-[14px] font-bold text-[#0A2540]">Project Reports &amp; Deliverables</h3>
-                    <p className="text-xs text-slate-500">Formal milestone PDF submissions for institutional compliance</p>
-                  </div>
-                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-mono font-semibold">
-                    3/4 Uploaded
-                  </span>
-                </div>
-
-                <div className="divide-y divide-slate-100 border border-[#D6E4EE] rounded-xl overflow-hidden">
-                  {deliverables.map((doc, idx) => (
-                    <div key={idx} className="p-3.5 bg-white flex items-center justify-between gap-3">
-                      <div className="space-y-0.5 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-[13px] text-[#0A2540] truncate">{doc.title}</span>
-                          <span className="px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-[10px] font-bold font-mono">
-                            {doc.phase}
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-500 font-mono">
-                          Format: {doc.format} • {doc.date}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        {doc.uploaded ? (
-                          <span className="px-2.5 py-0.5 rounded-md bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0] text-xs font-semibold">
-                            Verified ✓
-                          </span>
-                        ) : (
-                          <span className="px-2.5 py-0.5 rounded-md bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A] text-xs font-semibold">
-                            Pending
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Right Column (5 cols): 3-Phase CIE Marks Breakdown & Mentorship Supervision */}
-            <div className="lg:col-span-5 space-y-5">
-              {/* 3-Phase CIE Academic Marks Breakdown */}
-              <div className="surface-card rounded-xl p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-[14px] font-bold text-[#0A2540]">CIE Marks Breakdown</h3>
-                    <p className="text-xs text-slate-500">Continuous Internal Evaluation (Max 200 pts)</p>
-                  </div>
-                  <button
-                    onClick={() => setIsCohortMarksOpen(true)}
-                    className="h-8 px-3 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold transition-colors"
-                  >
-                    Update Marks
-                  </button>
-                </div>
-
-                {/* Score Progress Bar */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-semibold">
-                    <span className="text-slate-600">Total Progress</span>
-                    <span className="font-mono text-[#1D63ED] font-bold">{totalEarned} / {maxTotal} ({Math.round((totalEarned / maxTotal) * 100)}%)</span>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-[#1D63ED]"
-                      style={{ width: `${(totalEarned / maxTotal) * 100}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* 3 Phases Detailed Cards */}
-                <div className="space-y-2.5">
-                  <div className="p-3 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5]/50 flex items-center justify-between">
-                    <div>
-                      <div className="text-xs font-bold text-[#0A2540]">Phase 1: Synopsis &amp; Problem Scope</div>
-                      <div className="text-[11px] text-slate-500">Evaluated on Nov 14, 2026</div>
-                    </div>
-                    <span className="font-mono font-bold text-sm text-[#15803D]">{p1Score}/40</span>
-                  </div>
-
-                  <div className="p-3 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5]/50 flex items-center justify-between">
-                    <div>
-                      <div className="text-xs font-bold text-[#0A2540]">Phase 2: Architectural Defense &amp; Demo</div>
-                      <div className="text-[11px] text-slate-500">Evaluated on Nov 20, 2026</div>
-                    </div>
-                    <span className="font-mono font-bold text-sm text-[#15803D]">{p2Score}/100</span>
-                  </div>
-
-                  <div className="p-3 rounded-lg border border-[#FDE68A] bg-[#FFFBEB]/50 flex items-center justify-between">
-                    <div>
-                      <div className="text-xs font-bold text-[#0A2540]">Phase 3: Final Defense &amp; Viva</div>
-                      <div className="text-[11px] text-slate-500">Scheduled for Semester End</div>
-                    </div>
-                    <span className="font-mono font-semibold text-xs text-[#B45309]">Pending / 60</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Mentorship Status Card */}
-              <div className="surface-card rounded-xl p-5 flex items-center justify-between gap-4">
-                <div>
-                  <h4 className="text-[13.5px] font-bold text-[#0A2540]">Active Mentorship Under Your Supervision</h4>
-                  <p className="text-xs text-slate-500 mt-0.5">Release team back to the unassigned cohort pool</p>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Left 7 Cols */}
+          <div className="lg:col-span-7 space-y-5">
+            <div className="surface-card rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Project Abstract &amp; Progress ({team.currentProgressPct || 0}%)
                 </div>
                 <button
-                  onClick={() => setIsReleaseModalOpen(true)}
-                  className="h-9 px-3.5 rounded-lg border border-[#FECDD3] bg-[#FFF1F2] hover:bg-rose-100 text-[#BE123C] text-xs font-semibold shrink-0 transition-colors"
+                  type="button"
+                  onClick={() => setAbstractExpanded(!abstractExpanded)}
+                  className="text-xs font-semibold text-[#1D63ED] hover:underline"
                 >
-                  Relinquish Team
+                  {abstractExpanded ? 'Show Less' : 'Expand'}
                 </button>
               </div>
-            </div>
-          </div>
-
-          {/* Bottom Full-Width Card: Team Members Roster */}
-          <div className="surface-card rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#D6E4EE] flex items-center justify-between">
-              <div>
-                <h3 className="text-[14px] font-bold text-[#0A2540]">Team Members — {members.length || 4}</h3>
-                <p className="text-xs text-slate-500">Individual CIE marks and verified contribution counts</p>
+              <p className={`text-xs text-slate-700 leading-relaxed ${abstractExpanded ? '' : 'line-clamp-3'}`}>
+                {team.projectGist || 'No project abstract recorded yet.'}
+              </p>
+              <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className="h-full bg-[#1D63ED] transition-all"
+                  style={{ width: `${Math.min(100, Math.max(0, team.currentProgressPct || 0))}%` }}
+                />
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50/90 border-b border-[#D6E4EE] text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    <th className="py-3 px-5">Student Name &amp; Role</th>
-                    <th className="py-3 px-4">USN &amp; Branch</th>
-                    <th className="py-3 px-4">Phase Breakdown</th>
-                    <th className="py-3 px-4">Submissions</th>
-                    <th className="py-3 px-5 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E6EEF5] text-[13px]">
-                  {members.map((m, idx) => {
-                    const isLead = idx === 0 || m.role === 'TEAM_LEAD';
-                    return (
-                      <tr key={m.id || idx} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3.5 px-5">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-[#0A2540]">{m.fullName}</span>
-                            {isLead && (
-                              <span className="px-2 py-0.5 rounded bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A] text-[10.5px] font-bold font-mono">
-                                LEAD
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-slate-600">
-                          <strong className="text-slate-800">{m.usn || 'RVCE25AI042'}</strong> • {m.branch || 'CSE'}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono">
-                          <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                            {(() => {
-                              const validEvals = evaluations.filter(
-                                (e) => e.phaseName && !e.phaseName.startsWith('__')
-                              );
-                              if (validEvals.length === 0) {
-                                return (
-                                  <span className="px-2 py-0.5 rounded bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A] font-semibold">
-                                    Pending Evaluation
-                                  </span>
-                                );
-                              }
-                              return validEvals.slice(0, 3).map((ev) => {
-                                const score =
-                                  ev.memberMarks?.[m.id] ??
-                                  (m.usn ? ev.memberMarks?.[m.usn] : undefined) ??
-                                  ev.totalMarks;
-                                return (
-                                  <span
-                                    key={ev.id}
-                                    className="px-2 py-0.5 rounded bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0] font-semibold"
-                                  >
-                                    {ev.phaseName}: {score ?? '—'}/{ev.maxMarks}
-                                  </span>
-                                );
-                              });
-                            })()}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-xs">
+            {/* Real Institutional Team Reports (with Signed PDF Viewer) */}
+            <TeamReportSubmissionCard team={team} isLeader={false} />
+          </div>
+
+          {/* Right 5 Cols: Academic Evaluation & Student Roster */}
+          <div className="lg:col-span-5 space-y-5">
+            {/* Academic Phase Evaluation Summary */}
+            <div className="surface-card rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-[14px] font-bold text-[#0A2540]">Cohort Marks (RVCE 200)</h3>
+                  <p className="text-xs text-slate-500">Verified Phase 1, Phase 2 &amp; Phase 3 CIE scores</p>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] font-mono text-xs font-extrabold text-[#1D63ED]">
+                  {totalEarned} / {maxTotal}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                {[
+                  { label: 'Phase 1: Problem Synopsis & Arch', score: p1Score, max: p1Eval?.maxMarks ?? 40 },
+                  { label: 'Phase 2: Milestone & Execution', score: p2Score, max: p2Eval?.maxMarks ?? 60 },
+                  { label: 'Phase 3: Final Defense & Outcomes', score: p3Score, max: p3Eval?.maxMarks ?? 100 },
+                ].map((ph) => (
+                  <div
+                    key={ph.label}
+                    className={`p-3 rounded-lg border flex items-center justify-between ${
+                      ph.score !== null
+                        ? 'border-[#A7F3D0] bg-[#ECFDF5]/50'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
+                    <span className="text-xs font-bold text-[#0A2540]">{ph.label}</span>
+                    <span
+                      className={`font-mono font-bold text-xs ${
+                        ph.score !== null ? 'text-[#15803D]' : 'text-slate-400'
+                      }`}
+                    >
+                      {ph.score !== null ? `${ph.score}/${ph.max}` : `Pending (/${ph.max})`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Student Roster & Individual Grading */}
+            <div className="surface-card rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[14px] font-bold text-[#0A2540]">
+                  Student Roster ({members.length})
+                </h3>
+                <span className="text-[11px] font-semibold text-slate-500">Click Grade for per-student rubric</span>
+              </div>
+
+              <div className="divide-y divide-slate-100 border border-[#D6E4EE] rounded-xl overflow-hidden">
+                {members.map((m) => {
+                  const isLead = m.id === team.leaderId || m.role === 'TEAM_LEAD';
+                  const mP1 = p1Eval?.memberMarks?.[m.id] ?? p1Score;
+                  const mP2 = p2Eval?.memberMarks?.[m.id] ?? p2Score;
+                  const mP3 = p3Eval?.memberMarks?.[m.id] ?? p3Score;
+                  const mTotal = (mP1 ?? 0) + (mP2 ?? 0) + (mP3 ?? 0);
+                  const hasScore = mP1 !== null || mP2 !== null || mP3 !== null;
+                  const isFlagged = redFlaggedIds.has(m.id);
+
+                  return (
+                    <div
+                      key={m.id}
+                      className="p-3.5 bg-white flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <button
-                            onClick={() => setActiveTab('submissions')}
-                            className="font-semibold text-[#1D63ED] hover:underline font-mono"
+                            type="button"
+                            onClick={() => setInspectProfile(m)}
+                            className="text-xs font-bold text-[#0A2540] hover:text-[#1D63ED] truncate"
                           >
-                            {
-                              contributions.filter(
-                                (c) =>
-                                  c.authorId === m.id ||
-                                  c.author_id === m.id ||
-                                  c.student_id === m.id
-                              ).length
-                            }{' '}
-                            Submissions
+                            {m.fullName}
                           </button>
-                        </td>
-                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                          <button
-                            onClick={() => setSelectedMemberForMarks(m)}
-                            className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-[#EFF6FF] hover:text-[#1D63ED] hover:border-[#BFDBFE] text-[#0A2540] text-xs font-semibold transition-colors"
-                          >
-                            Upload Marks
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          {isLead && (
+                            <span className="px-1.5 py-0.2 rounded bg-[#EFF6FF] text-[#1D63ED] text-[9.5px] font-extrabold">
+                              LEAD
+                            </span>
+                          )}
+                          {isFlagged && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-[#BE123C] text-white text-[9.5px] font-bold">
+                              <AlertTriangle className="w-2.5 h-2.5" /> 2+ Absences
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          {m.usn || 'No USN'} {m.branch ? `• ${m.branch}` : ''}{' '}
+                          {hasScore ? `• ${mTotal}/200` : ''}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setInspectProfile(m)}
+                          title="Inspect profile & scores"
+                          className="h-7 px-2 rounded-md border border-[#D6E4EE] bg-white hover:bg-slate-50 text-slate-600"
+                        >
+                          <User className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMemberForMarks(m)}
+                          className="h-7 px-2.5 rounded-md bg-[#EFF6FF] hover:bg-blue-100 border border-[#BFDBFE] text-[#1D63ED] text-[11px] font-bold"
+                        >
+                          Grade
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
@@ -617,133 +605,210 @@ export const TeamInformationView: React.FC = () => {
       {/* ── TAB 2: SUBMISSIONS & DIRECTIVES ── */}
       {activeTab === 'submissions' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left (7 cols): Verified Contributions Feed */}
+          {/* Left 7 Cols: Team Submissions */}
           <div className="lg:col-span-7 surface-card rounded-xl p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-100">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h2 className="text-[14px] font-bold text-[#0A2540]">Verified Contributions</h2>
-                <span className="px-2.5 py-0.5 rounded-md bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0] text-[11px] font-bold font-mono">
-                  VERIFIED ONLY
-                </span>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div>
+                <h2 className="text-[14.5px] font-bold text-[#0A2540]">
+                  Team Deliverables &amp; Proof Ledger ({verifiedCount} Verified)
+                </h2>
+                <p className="text-xs text-slate-500">Click any submission or attachment to inspect proofs</p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  value={submissionFilter}
+                  onChange={(e) => setSubmissionFilter(e.target.value as any)}
+                  className="h-8 px-2.5 rounded-lg border border-[#D6E4EE] bg-white text-xs font-semibold"
+                >
+                  <option value="all">All ({contributions.length})</option>
+                  <option value="confirmed">Verified ({verifiedCount})</option>
+                  <option value="pending">Pending Review</option>
+                  <option value="rejected">Rejected</option>
+                </select>
+                <select
+                  value={submissionSort}
+                  onChange={(e) => setSubmissionSort(e.target.value as any)}
+                  className="h-8 px-2.5 rounded-lg border border-[#D6E4EE] bg-white text-xs font-semibold"
+                >
+                  <option value="date">Sort: Newest</option>
+                  <option value="usn">Sort: Author USN</option>
+                </select>
               </div>
             </div>
 
-            {/* Filter Pills */}
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                onClick={() => setSubmissionFilter('all')}
-                className={`h-8 px-3.5 rounded-lg text-xs font-bold transition-colors ${
-                  submissionFilter === 'all'
-                    ? 'bg-[#1D63ED] text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                All ({verifiedContributions.length})
-              </button>
-              <button
-                onClick={() => setSubmissionFilter('date')}
-                className={`h-8 px-3 rounded-lg border text-xs font-semibold transition-colors ${
-                  submissionFilter === 'date'
-                    ? 'border-[#1D63ED] bg-[#EFF6FF] text-[#1D63ED]'
-                    : 'border-[#D6E4EE] bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                Upload Date
-              </button>
-            </div>
-
-            {sortedContributions.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[#D6E4EE] bg-slate-50/70 py-14 px-6 text-center space-y-1.5">
-                <p className="text-[13.5px] font-semibold text-[#0A2540]">No verified contributions yet</p>
-                <p className="text-xs text-slate-500">Student verified submissions for this team will appear here.</p>
-              </div>
+            {filteredAndSortedContributions.length === 0 ? (
+              <p className="text-xs text-slate-500 py-8 text-center">No matching deliverables found.</p>
             ) : (
-              <div className="divide-y divide-[#E6EEF5] border border-[#D6E4EE] rounded-xl overflow-hidden">
-                {sortedContributions.map((sub) => (
-                  <div
-                    key={sub.id}
-                    className="p-4 bg-white hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-[11px] font-semibold font-mono">
-                          {sub.contribution_type || 'Code & Tests'}
+              <div className="space-y-3">
+                {filteredAndSortedContributions.map((c) => {
+                  const linksList = c.links || c.proof_links || [];
+                  const filesList = c.files || [];
+                  const authorUsn = usnByAuthorId.get(c.authorId);
+
+                  return (
+                    <div
+                      key={c.id}
+                      className="p-4 rounded-xl border border-[#D6E4EE] bg-white space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setInspectContrib(c)}
+                            className="text-xs font-bold text-[#0A2540] hover:text-[#1D63ED] text-left"
+                          >
+                            {c.title}
+                          </button>
+                          <div className="text-[11px] text-slate-500 font-mono">
+                            By {c.authorName || 'Student'}
+                            {authorUsn ? ` (${authorUsn})` : ''} •{' '}
+                            {new Date(c.createdAt || Date.now()).toLocaleDateString()}
+                          </div>
+                        </div>
+
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold font-mono ${
+                            c.status === 'CONFIRMED'
+                              ? 'bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0]'
+                              : c.status === 'REJECTED'
+                              ? 'bg-[#FFF1F2] text-[#BE123C] border border-[#FECDD3]'
+                              : 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
+                          }`}
+                        >
+                          {c.status === 'CONFIRMED' ? (
+                            <CheckCircle2 className="w-3 h-3" />
+                          ) : c.status === 'REJECTED' ? (
+                            <XCircle className="w-3 h-3" />
+                          ) : (
+                            <Clock className="w-3 h-3" />
+                          )}
+                          {c.status}
                         </span>
-                        <span className="text-[13.5px] font-bold text-[#0A2540] truncate">{sub.title}</span>
                       </div>
-                      <div className="text-xs text-slate-500 font-mono">
-                        By <strong className="text-slate-700">{sub.author_name || 'Team Member'}</strong> • {new Date(sub.created_at || sub.createdAt || Date.now()).toLocaleDateString()}
-                      </div>
-                      {sub.description && (
-                        <p className="text-xs text-slate-600 line-clamp-2 mt-1">{sub.description}</p>
+
+                      {c.description && <p className="text-xs text-slate-600">{c.description}</p>}
+
+                      {linksList.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {linksList
+                            .map((l) => sanitizeExternalUrl(l))
+                            .filter((h): h is string => Boolean(h))
+                            .map((href, i) => (
+                              <a
+                                key={i}
+                                href={href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-50 border border-[#D6E4EE] text-[11px] font-mono text-[#1D63ED]"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                <span className="truncate max-w-[180px]">{href}</span>
+                              </a>
+                            ))}
+                        </div>
+                      )}
+
+                      {filesList.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {filesList.map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => setInspectContrib(c)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[11px] font-semibold text-[#1D63ED]"
+                            >
+                              <Paperclip className="w-3 h-3" />
+                              {f.fileName}
+                            </button>
+                          ))}
+                        </div>
                       )}
                     </div>
-                    <span className="px-2.5 py-1 rounded-md bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0] text-xs font-semibold shrink-0">
-                      Verified ✓
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
 
-          {/* Right (5 cols): Official Faculty Directives & Remarks */}
+          {/* Right 5 Cols: Mentor Directives & Email */}
           <div className="lg:col-span-5 surface-card rounded-xl p-5 space-y-4">
-            <div>
-              <h3 className="text-[14px] font-bold text-[#0A2540]">Directives &amp; Mentor Guidance</h3>
-              <p className="text-xs text-slate-500">Issue official guidance visible to all team members</p>
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div>
+                <h2 className="text-[14.5px] font-bold text-[#0A2540]">Mentor Directives &amp; Feedback</h2>
+                <p className="text-xs text-slate-500">Dispatch official guidance and email alerts</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenMailto}
+                className="h-8 px-3 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-blue-100 text-[#1D63ED] text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Mail className="w-3.5 h-3.5" /> Email Team
+              </button>
             </div>
 
-            {/* Directive Input Form */}
-            <div className="space-y-3 p-3.5 rounded-xl border border-[#D6E4EE] bg-slate-50/60">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-bold text-[#0A2540]">New Directive</label>
-                <select
-                  value={newDirectiveType}
-                  onChange={(e) => setNewDirectiveType(e.target.value)}
-                  className="h-7 px-2 rounded-md border border-[#D6E4EE] bg-white text-[11px] font-semibold text-[#0A2540]"
-                >
-                  <option value="Feedback">Feedback</option>
-                  <option value="Correction">Correction Required</option>
-                  <option value="Milestone Directive">Milestone Directive</option>
-                </select>
+            <form onSubmit={handleSendDirective} className="space-y-3">
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { id: 'COMMENT' as const, label: 'Directive' },
+                  { id: 'THUMBS_UP' as const, label: 'Endorse' },
+                  { id: 'MEET_ME' as const, label: 'Meet Me Call' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setNewDirectiveType(opt.id)}
+                    className={`h-8 rounded-lg border text-xs font-bold ${
+                      newDirectiveType === opt.id
+                        ? 'bg-[#0F4C81] text-white border-[#0F4C81]'
+                        : 'bg-white text-slate-600 border-[#D6E4EE]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
+
               <textarea
                 rows={3}
                 value={newDirectiveText}
                 onChange={(e) => setNewDirectiveText(e.target.value)}
-                placeholder="Enter feedback or directives for next sprint..."
-                className="w-full p-2.5 rounded-lg border border-[#D6E4EE] bg-white text-xs text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                placeholder="Write mentor feedback, action items, or meeting summons..."
+                className="w-full p-2.5 rounded-lg border border-[#D6E4EE] text-xs outline-none focus:border-[#1D63ED]"
               />
+
+              <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sendEmailFlag}
+                  onChange={(e) => setSendEmailFlag(e.target.checked)}
+                />
+                <span>Also send email notification to all team members</span>
+              </label>
+
               <button
-                type="button"
+                type="submit"
                 disabled={isSendingDirective}
-                onClick={handleSendDirective}
-                className="w-full h-8 rounded-lg bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
+                className="w-full h-9 rounded-lg bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
                 {isSendingDirective ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                <span>Send Directive</span>
+                <span>Publish Directive</span>
               </button>
-            </div>
+            </form>
 
-            {/* Past Directives Feed */}
-            <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-              {feedbackList.length === 0 ? (
-                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
-                  No directives logged yet.
-                </div>
+            {/* Feedback History */}
+            <div className="space-y-2 pt-2 border-t border-slate-100 max-h-[320px] overflow-y-auto">
+              {feedback.length === 0 ? (
+                <p className="text-xs text-slate-400 text-center py-4">No directives published yet.</p>
               ) : (
-                feedbackList.map((f) => (
-                  <div key={f.id} className="p-3.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/40 space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#1D63ED] text-white font-mono">
-                        {f.directiveType || 'Directive'}
-                      </span>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        {new Date(f.createdAt).toLocaleDateString()}
+                feedback.map((f) => (
+                  <div key={f.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <span className="font-bold font-mono text-[#1D63ED]">{f.feedbackType}</span>
+                      <span className="text-slate-400">
+                        {f.createdAt ? new Date(f.createdAt).toLocaleDateString() : ''}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-700 leading-relaxed pt-1">{f.comment}</p>
+                    <p className="text-xs text-slate-700">{f.content}</p>
                   </div>
                 ))
               )}
@@ -752,125 +817,151 @@ export const TeamInformationView: React.FC = () => {
         </div>
       )}
 
-      {/* ── TAB 3: ENTRY LEDGER ── */}
+      {/* ── TAB 3: PERSISTENT ENTRY LEDGER ── */}
       {activeTab === 'ledger' && (
-        <div className="space-y-5">
-          <div className="flex items-center justify-between">
+        <div className="space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
             <div>
               <h2 className="text-[15px] font-bold text-[#0A2540]">Official Attendance &amp; Meeting Ledger</h2>
-              <p className="text-xs text-slate-500">Continuous institutional record of mentor meetings and attendance.</p>
+              <p className="text-xs text-slate-500">
+                Real-time persisted consultations synced with Supabase Entry Ledger.
+              </p>
             </div>
             <button
+              type="button"
               onClick={() => setIsLogMeetingModalOpen(true)}
-              className="h-9 px-3.5 rounded-lg bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold shadow-xs transition-colors inline-flex items-center gap-1.5"
+              className="h-9 px-3.5 rounded-lg bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold inline-flex items-center gap-1.5"
             >
-              <Plus className="w-4 h-4" />
-              <span>Log New Meeting</span>
+              <Plus className="w-3.5 h-3.5" /> Log New Meeting
             </button>
           </div>
 
-          <div className="space-y-4">
-            {meetings.map((mtg) => {
-              const presentCount = Object.values(mtg.attendance).filter(Boolean).length;
-              const totalCount = members.length || 4;
-              const allPresent = presentCount === totalCount;
+          {ledgerEntries.length === 0 ? (
+            <div className="surface-card rounded-xl p-10 text-center text-xs text-slate-500">
+              No consultation entries logged for this team yet.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {ledgerEntries.map((entry) => {
+                const attendanceList: AttendanceRecord[] = entry.attendance || [];
+                const presentCount = attendanceList.filter((a: AttendanceRecord) => a.isPresent).length;
+                const totalCount = attendanceList.length;
+                const isEditing = editingNoteLedgerId === entry.id;
 
-              return (
-                <div key={mtg.id} className="surface-card rounded-xl overflow-hidden">
-                  <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 flex-wrap">
-                    <div className="flex items-center gap-3">
-                      <span className="px-2.5 py-0.5 rounded-md bg-[#EFF6FF] text-[#1D63ED] border border-[#BFDBFE] text-xs font-bold font-mono">
-                        Meeting #{mtg.id}
-                      </span>
-                      <span className="text-[13.5px] font-bold text-[#0A2540]">{mtg.date}</span>
-                      <span
-                        className={`px-2.5 py-0.5 rounded-md text-xs font-semibold border ${
-                          allPresent
-                            ? 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]'
-                            : 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
-                        }`}
-                      >
-                        {allPresent ? 'All present' : `${presentCount}/${totalCount} present`}
+                return (
+                  <div key={entry.id} className="surface-card rounded-xl overflow-hidden">
+                    <div className="px-5 py-3 border-b border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2.5">
+                        <span className="px-2.5 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-xs font-bold font-mono">
+                          Meeting #{entry.meetingNumber}
+                        </span>
+                        <span className="text-xs font-bold text-[#0A2540]">
+                          {new Date(entry.meetingDate).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-xs font-semibold text-slate-700">
+                        {presentCount}/{totalCount} present
                       </span>
                     </div>
-                  </div>
 
-                  <div className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
-                    {/* Mentor Remarks & Agenda Textarea */}
-                    <div className="lg:col-span-7 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold uppercase tracking-wider text-[#1D63ED]">
-                          Mentor Remarks &amp; Agenda
-                        </label>
-                        <button
-                          onClick={() => {
-                            const val = (document.getElementById(`ledger-remarks-${mtg.id}`) as HTMLTextAreaElement)?.value;
-                            handleSaveMeetingNotes(mtg.id, val || mtg.remarks);
-                          }}
-                          className="h-7 px-3 rounded-lg bg-[#0A2540] hover:bg-slate-800 text-white text-xs font-semibold transition-colors"
-                        >
-                          Save Notes
-                        </button>
+                    <div className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
+                      <div className="lg:col-span-6 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold uppercase text-[#1D63ED]">
+                            Summary Notes &amp; Directives
+                          </span>
+                          {!isEditing && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingNoteLedgerId(entry.id);
+                                setDraftLedgerNote(entry.summaryNotes || '');
+                              }}
+                              className="text-xs font-semibold text-[#1D63ED] hover:underline inline-flex items-center gap-1"
+                            >
+                              <Pencil className="w-3 h-3" /> Edit
+                            </button>
+                          )}
+                        </div>
+                        {isEditing ? (
+                          <div className="space-y-2">
+                            <textarea
+                              rows={3}
+                              value={draftLedgerNote}
+                              onChange={(e) => setDraftLedgerNote(e.target.value)}
+                              className="w-full p-2.5 rounded-lg border border-[#1D63ED] text-xs"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingNoteLedgerId(null)}
+                                className="h-7 px-2.5 rounded border text-xs font-semibold"
+                              >
+                                <X className="w-3 h-3 inline" /> Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSaveSummaryNote(entry.id)}
+                                className="h-7 px-3 rounded bg-[#1D63ED] text-white text-xs font-semibold"
+                              >
+                                <Check className="w-3 h-3 inline" /> Save
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-700 bg-[#EFF6FF]/40 border border-[#D6E4EE] rounded-xl p-3">
+                            {entry.summaryNotes?.trim() || 'No summary notes recorded.'}
+                          </p>
+                        )}
                       </div>
-                      <textarea
-                        id={`ledger-remarks-${mtg.id}`}
-                        defaultValue={mtg.remarks}
-                        rows={4}
-                        className="w-full p-3.5 rounded-xl border border-[#D6E4EE] bg-[#EFF6FF]/35 focus:bg-white focus:border-[#1D63ED] text-[13px] text-[#0A2540] leading-relaxed outline-none"
-                      />
-                    </div>
 
-                    {/* Attendance with Interactive Switches */}
-                    <div className="lg:col-span-5 space-y-2.5">
-                      <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                        Recorded Attendance ({presentCount}/{totalCount})
-                      </div>
-                      <div className="divide-y divide-slate-100 border border-[#D6E4EE] rounded-xl overflow-hidden">
-                        {(members.length > 0 ? members : [{ fullName: 'Jairaj S', usn: 'RVCE25AI042' }]).map((m, idx) => {
-                          const key = m.usn || m.fullName || `member-${idx}`;
-                          const isPresent = mtg.attendance[key] ?? true;
-
+                      <div className="lg:col-span-6 divide-y divide-slate-100 border border-[#D6E4EE] rounded-xl overflow-hidden">
+                        {attendanceList.map((att: AttendanceRecord) => {
+                          const key = `${entry.id}_${att.studentId}`;
+                          const isFlagged = redFlaggedIds.has(att.studentId);
                           return (
-                            <div key={idx} className="px-4 py-2.5 bg-white flex items-center justify-between gap-3">
+                            <div
+                              key={att.studentId}
+                              className="px-3.5 py-2 bg-white flex items-center justify-between gap-2"
+                            >
                               <div className="min-w-0">
-                                <div className="text-[13px] font-semibold text-[#0A2540] truncate">{m.fullName}</div>
-                                <div className="text-xs text-slate-500 font-mono">{m.usn || 'RVCE25AI042'}</div>
+                                <div className="text-xs font-semibold text-[#0A2540] truncate flex items-center gap-1.5">
+                                  <span>{att.studentName}</span>
+                                  {isFlagged && (
+                                    <span className="px-1.5 py-0.2 rounded bg-[#BE123C] text-white text-[9px] font-bold">
+                                      2+ Absences
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] font-mono text-slate-400">{att.usn}</div>
                               </div>
-                              <div className="flex items-center gap-2.5 shrink-0">
-                                <span className={`text-xs font-semibold ${isPresent ? 'text-[#15803D]' : 'text-[#BE123C]'}`}>
-                                  {isPresent ? 'Present' : 'Absent'}
-                                </span>
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={isPresent}
-                                  onClick={() => toggleAttendance(mtg.id, key)}
-                                  className={`w-10 h-5 rounded-full p-0.5 flex items-center cursor-pointer transition-colors ${
-                                    isPresent ? 'bg-[#15803D]' : 'bg-slate-300'
-                                  }`}
-                                >
-                                  <span
-                                    className={`w-4 h-4 rounded-full bg-white shadow-xs transition-transform duration-200 ${
-                                      isPresent ? 'translate-x-5' : 'translate-x-0'
-                                    }`}
-                                  />
-                                </button>
-                              </div>
+                              <button
+                                type="button"
+                                disabled={togglingAttendanceKey === key}
+                                onClick={() => handleToggleAttendance(entry.id, att.studentId, att.isPresent)}
+                                className={`h-6 px-2.5 rounded text-[11px] font-bold border ${
+                                  att.isPresent
+                                    ? 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]'
+                                    : 'bg-[#FFF1F2] text-[#BE123C] border-[#FECDD3]'
+                                }`}
+                              >
+                                {att.isPresent ? 'Present' : 'Absent'}
+                              </button>
                             </div>
                           );
                         })}
                       </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
       {/* ── TAB 4: PHASE GANTT TIMELINE ── */}
-      {activeTab === 'gantt' && team && (
+      {activeTab === 'gantt' && (
         <div className="surface-card rounded-xl p-5">
           <MentorGanttChart
             singleTeam={team}
@@ -880,109 +971,128 @@ export const TeamInformationView: React.FC = () => {
         </div>
       )}
 
-      {/* Relinquish Team Confirmation Modal */}
-      {isReleaseModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A2540]/40 backdrop-blur-[2px]">
-          <div className="surface-card rounded-xl max-w-md w-full overflow-hidden shadow-modal p-5 space-y-4">
-            <h3 className="text-base font-bold text-[#0A2540]">Relinquish Team Mentorship?</h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Are you sure you want to release <strong>{team.teamName}</strong>? The team will be returned to the unassigned cohort pool for reassignment.
-            </p>
-            <div className="flex justify-end gap-2.5 pt-2">
-              <button
-                onClick={() => setIsReleaseModalOpen(false)}
-                className="h-8 px-3 rounded-lg border border-[#D6E4EE] text-xs font-semibold text-slate-600 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                disabled={isReleasing}
-                onClick={handleReleaseTeam}
-                className="h-8 px-3 rounded-lg bg-[#BE123C] hover:bg-rose-700 text-white text-xs font-semibold transition-colors"
-              >
-                {isReleasing ? 'Releasing...' : 'Confirm Relinquish'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Log New Meeting Modal */}
+      {/* Log Meeting Modal */}
       {isLogMeetingModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A2540]/40 backdrop-blur-[2px]">
           <div className="surface-card rounded-xl max-w-lg w-full overflow-hidden shadow-modal">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <h3 className="text-base font-bold text-[#0A2540]">Log Consultation Meeting</h3>
-              <button onClick={() => setIsLogMeetingModalOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+              <button type="button" onClick={() => setIsLogMeetingModalOpen(false)} className="text-slate-400">
+                ✕
+              </button>
             </div>
-            <div className="p-5 space-y-3.5">
+            <form onSubmit={handleCreateMeetingLog} className="p-5 space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Meeting Date</label>
                 <input
                   type="date"
                   value={newMeetingDate}
                   onChange={(e) => setNewMeetingDate(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs text-[#0A2540]"
+                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] text-xs"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Agenda &amp; Remarks *</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Summary Notes *</label>
                 <textarea
-                  rows={4}
+                  rows={3}
+                  required
                   value={newMeetingRemarks}
                   onChange={(e) => setNewMeetingRemarks(e.target.value)}
-                  placeholder="Summarize discussed milestones, rubrics, and action items..."
-                  className="w-full p-3 rounded-lg border border-[#D6E4EE] bg-white text-xs text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                  placeholder="Record discussed items, feedback, and next actions..."
+                  className="w-full p-2.5 rounded-lg border border-[#D6E4EE] text-xs"
                 />
               </div>
-            </div>
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end gap-2.5">
-              <button
-                onClick={() => setIsLogMeetingModalOpen(false)}
-                className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white text-xs font-semibold text-slate-600"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleCreateMeetingLog}
-                className="h-8 px-4 rounded-lg bg-[#1D63ED] text-white text-xs font-semibold hover:bg-[#1752C9]"
-              >
-                Save to Ledger
-              </button>
-            </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Attendance</label>
+                <div className="divide-y divide-slate-100 border border-[#D6E4EE] rounded-lg max-h-44 overflow-y-auto">
+                  {members.map((m) => {
+                    const present = newMeetingAttendance[m.id] ?? true;
+                    return (
+                      <div key={m.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                        <span>{m.fullName}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setNewMeetingAttendance((prev) => ({ ...prev, [m.id]: !present }))
+                          }
+                          className={`px-2 py-0.5 rounded font-semibold ${
+                            present ? 'bg-[#ECFDF5] text-[#15803D]' : 'bg-[#FFF1F2] text-[#BE123C]'
+                          }`}
+                        >
+                          {present ? 'Present' : 'Absent'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsLogMeetingModalOpen(false)}
+                  className="h-8 px-3 rounded-lg border text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingMeeting}
+                  className="h-8 px-4 rounded-lg bg-[#1D63ED] text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {isSavingMeeting ? 'Saving...' : 'Save Session'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
 
-      {/* Cohort Marks Dialog */}
-      {isCohortMarksOpen && (
-        <CohortMarksDialog
-          isOpen={isCohortMarksOpen}
-          onClose={() => setIsCohortMarksOpen(false)}
-          team={team}
-          members={members}
-          evaluations={evaluations}
-          onSaved={() => {
-            loadAllData();
-            setIsCohortMarksOpen(false);
-          }}
-        />
-      )}
+      {/* Cohort Evaluation Dialog */}
+      <CohortMarksDialog
+        isOpen={isCohortMarksOpen}
+        onClose={() => setIsCohortMarksOpen(false)}
+        teamId={team.id}
+        teamName={team.teamName}
+        members={members}
+        evaluations={evaluations}
+        onSaved={loadAllData}
+      />
 
       {/* Individual Member Marks Dialog */}
-      {selectedMemberForMarks && team && (
+      {selectedMemberForMarks && (
         <IndividualMemberMarksDialog
           isOpen={Boolean(selectedMemberForMarks)}
           onClose={() => setSelectedMemberForMarks(null)}
+          teamId={team.id}
           member={selectedMemberForMarks}
-          team={team}
           evaluations={evaluations}
-          onSaved={() => {
-            loadAllData();
-            setSelectedMemberForMarks(null);
-          }}
+          onSaved={loadAllData}
         />
       )}
+
+      {/* Contribution Detail Sheet */}
+      <ContributionDetailSheet
+        isOpen={Boolean(inspectContrib)}
+        onClose={() => setInspectContrib(null)}
+        contribution={inspectContrib}
+        teamName={team.teamName}
+        onDeleted={loadAllData}
+      />
+
+      {/* Student Profile Sheet */}
+      <ProfileViewSheet
+        isOpen={Boolean(inspectProfile)}
+        onClose={() => setInspectProfile(null)}
+        profile={inspectProfile}
+        evaluations={evaluations}
+        validatedContributionCount={
+          inspectProfile
+            ? contributions.filter(
+                (c) => c.authorId === inspectProfile.id && c.status === 'CONFIRMED'
+              ).length
+            : 0
+        }
+      />
     </div>
   );
 };

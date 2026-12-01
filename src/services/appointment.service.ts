@@ -3,6 +3,13 @@ import { fastCache } from '../utils/cache';
 import { AppointmentModel, AppointmentStatus } from '../types';
 
 export class AppointmentService {
+  private static isSlotPassed(apt: AppointmentModel): boolean {
+    const raw = apt.confirmedSlot || apt.requestedSlot;
+    const ms = Date.parse(raw);
+    if (Number.isNaN(ms)) return false;
+    return ms + 30 * 60 * 1000 < Date.now();
+  }
+
   static async request(params: {
     teamId: number;
     requestedBy: string;
@@ -43,6 +50,9 @@ export class AppointmentService {
       if (apt.status === 'COMPLETED' || apt.status === 'CANCELLED') {
         return null;
       }
+      if (apt.status !== 'REJECTED' && this.isSlotPassed(apt)) {
+        return null;
+      }
       return apt;
     }, 15000);
   }
@@ -77,7 +87,9 @@ export class AppointmentService {
       .in('status', ['REQUESTED', 'RESCHEDULED'])
       .order('requested_slot', { ascending: true });
 
-    return (data || []).map(this.mapAppointment);
+    return (data || [])
+      .map(this.mapAppointment)
+      .filter((apt) => !this.isSlotPassed(apt));
   }
 
   static async fetchConfirmedForMentor(mentorId: string): Promise<AppointmentModel[]> {
@@ -88,10 +100,13 @@ export class AppointmentService {
       .in('status', ['CONFIRMED', 'IN_MEETING'])
       .order('confirmed_slot', { ascending: true });
 
-    return (data || []).map(this.mapAppointment);
+    return (data || [])
+      .map(this.mapAppointment)
+      .filter((apt) => !this.isSlotPassed(apt));
   }
 
   static async confirm(id: number, confirmedSlot?: string): Promise<void> {
+    fastCache.invalidate('apt_');
     let slot = confirmedSlot;
     if (!slot) {
       const { data } = await supabase
@@ -120,6 +135,7 @@ export class AppointmentService {
   }
 
   static async acceptReschedule(id: number): Promise<void> {
+    fastCache.invalidate('apt_');
     const { error } = await supabase
       .from('appointments')
       .update({
@@ -132,6 +148,7 @@ export class AppointmentService {
   }
 
   static async reject(id: number, mentorNotes?: string): Promise<void> {
+    fastCache.invalidate('apt_');
     const { error } = await supabase
       .from('appointments')
       .update({
@@ -145,6 +162,7 @@ export class AppointmentService {
   }
 
   static async cancel(id: number): Promise<void> {
+    fastCache.invalidate('apt_');
     const { error } = await supabase
       .from('appointments')
       .update({
@@ -157,6 +175,7 @@ export class AppointmentService {
   }
 
   static async reschedule(id: number, newSlot: string, mentorNotes?: string): Promise<void> {
+    fastCache.invalidate('apt_');
     const { error } = await supabase
       .from('appointments')
       .update({
@@ -171,6 +190,22 @@ export class AppointmentService {
   }
 
   static async complete(id: number): Promise<void> {
+    fastCache.invalidate('apt_');
+    const { data: current } = await supabase
+      .from('appointments')
+      .select('status')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (current?.status === 'CONFIRMED') {
+      try {
+        await supabase
+          .from('appointments')
+          .update({ status: 'IN_MEETING', updated_at: new Date().toISOString() })
+          .eq('id', id);
+      } catch (_) {}
+    }
+
     const { error } = await supabase
       .from('appointments')
       .update({

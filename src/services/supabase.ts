@@ -7,11 +7,12 @@ export const PROOFS_BUCKET = 'project-proofs';
 export const REPORTS_BUCKET = 'team-reports';
 export const STUDENT_DOMAIN = 'rvce.edu.in';
 export const FACULTY_DOMAIN = 'rvce.edu.in';
-export const MAX_FILE_SIZE_BYTES = 52428800; // 50MB
+export const MAX_FILE_SIZE_BYTES = 36700160; // 35MB (matches Studio AppConstants & Storage RLS)
 export const MAX_REPORT_FILE_SIZE_BYTES = 10485760; // 10MB
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
+    flowType: 'pkce',
     persistSession: true,
     autoRefreshToken: true,
     detectSessionInUrl: true,

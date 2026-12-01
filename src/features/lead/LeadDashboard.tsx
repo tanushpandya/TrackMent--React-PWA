@@ -50,6 +50,9 @@ export const LeadDashboard: React.FC = () => {
   const [feedbackList, setFeedbackList] = useState<FeedbackModel[]>([]);
   const [isMarksVisible, setIsMarksVisible] = useState<boolean>(true);
   const [loading, setLoading] = useState(true);
+  const [acknowledgingSummons, setAcknowledgingSummons] = useState(false);
+  const [summonsAcked, setSummonsAcked] = useState(false);
+  const [ackBanner, setAckBanner] = useState<{ by: string; text: string } | null>(null);
 
   const loadData = useCallback(async () => {
     if (!team) return;
@@ -102,13 +105,26 @@ export const LeadDashboard: React.FC = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'join_requests', filter: `team_id=eq.${team.id}` }, () => {
         loadData();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'evaluations', filter: `team_id=eq.${team.id}` }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'team_evaluations', filter: `team_id=eq.${team.id}` }, () => {
         loadData();
+      })
+      .subscribe();
+
+    const ackChannel = supabase
+      .channel(`meeting_ack_team_${team.id}`, { config: { private: true } })
+      .on('broadcast', { event: 'meeting_ack' }, ({ payload }: any) => {
+        if (payload?.acknowledged_by) {
+          setAckBanner({
+            by: payload.acknowledged_by,
+            text: payload.summons_text || 'Mentor consultation summons acknowledged.',
+          });
+        }
       })
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
+      supabase.removeChannel(ackChannel);
     };
   }, [team, loadData]);
 
@@ -121,14 +137,58 @@ export const LeadDashboard: React.FC = () => {
   const p2Eval = evaluations.find((e) => (e.phaseName || '').toLowerCase().includes('phase 2'));
   const p3Eval = evaluations.find((e) => (e.phaseName || '').toLowerCase().includes('phase 3'));
 
-  const p1 = p1Eval?.totalMarks ?? 0;
-  const p2 = p2Eval?.totalMarks ?? 0;
-  const p3 = p3Eval?.totalMarks ?? 0;
+  const p1 = p1Eval
+    ? (p1Eval.memberMarks?.[profile?.id || ''] ??
+        (profile?.usn ? p1Eval.memberMarks?.[profile.usn] : undefined) ??
+        p1Eval.totalMarks ??
+        0)
+    : 0;
+  const p2 = p2Eval
+    ? (p2Eval.memberMarks?.[profile?.id || ''] ??
+        (profile?.usn ? p2Eval.memberMarks?.[profile.usn] : undefined) ??
+        p2Eval.totalMarks ??
+        0)
+    : 0;
+  const p3 = p3Eval
+    ? (p3Eval.memberMarks?.[profile?.id || ''] ??
+        (profile?.usn ? p3Eval.memberMarks?.[profile.usn] : undefined) ??
+        p3Eval.totalMarks ??
+        0)
+    : 0;
   const totalMarks = p1 + p2 + p3;
   const hasMarks = evaluations.length > 0;
 
   const activeSummons = feedbackList.find((f) => f.feedbackType === 'MEET_ME');
-  const directives = feedbackList;
+  const directives = feedbackList.filter((f) => {
+    const text = (f.content || f.comment || '').trim();
+    if (text.startsWith('Broadcast Notice:') && f.createdAt) {
+      const ageMs = Date.now() - Date.parse(f.createdAt);
+      if (!Number.isNaN(ageMs) && ageMs > 3 * 24 * 60 * 60 * 1000) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const handleAcknowledgeSummons = async () => {
+    if (!team || !activeSummons) return;
+    setAcknowledgingSummons(true);
+    try {
+      await FeedbackService.broadcastMeetMeAck({
+        teamId: team.id,
+        acknowledgedBy: profile?.fullName || profile?.email || 'Team Lead',
+        mentorName: activeSummons.mentorName || mentorName,
+        summonsText: activeSummons.content || 'Mandatory consultation requested',
+        issuedAt: activeSummons.createdAt,
+      });
+      setSummonsAcked(true);
+      showToast('Summons acknowledged and team notified.', 'success');
+    } catch {
+      showToast('Could not broadcast acknowledgement.', 'error');
+    } finally {
+      setAcknowledgingSummons(false);
+    }
+  };
 
   const meetingTimeStr = upcomingMeeting
     ? new Date(upcomingMeeting.confirmedSlot || upcomingMeeting.requestedSlot).toLocaleTimeString([], {
@@ -183,8 +243,8 @@ export const LeadDashboard: React.FC = () => {
           </div>
           <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
             <span className="text-slate-500">{team?.currentProgressPct ?? 0}% Completed</span>
-            <button onClick={() => navigate('/student/team-info')} className="font-semibold text-[#1D63ED] hover:underline">
-              Workspace →
+            <button onClick={() => navigate('/lead/progress')} className="font-semibold text-[#1D63ED] hover:underline">
+              Update Progress →
             </button>
           </div>
         </div>
@@ -300,11 +360,36 @@ export const LeadDashboard: React.FC = () => {
               <p className="text-xs text-slate-500">Issued by {activeSummons.mentorName || mentorName}</p>
             </div>
           </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              disabled={acknowledgingSummons || summonsAcked}
+              onClick={handleAcknowledgeSummons}
+              className="h-8 px-3.5 rounded-lg border border-[#FECDD3] bg-white hover:bg-rose-50 text-[#BE123C] text-xs font-semibold transition-colors disabled:opacity-60"
+            >
+              {summonsAcked ? 'Acknowledged ✓' : acknowledgingSummons ? 'Notifying...' : 'Acknowledge & Notify Team'}
+            </button>
+            <button
+              onClick={() => navigate('/lead/meeting')}
+              className="h-8 px-3.5 rounded-lg bg-[#BE123C] hover:bg-[#9F1239] text-white text-xs font-semibold shrink-0 transition-colors shadow-2xs"
+            >
+              Schedule Consultation Now →
+            </button>
+          </div>
+        </div>
+      )}
+
+      {ackBanner && (
+        <div className="surface-card rounded-xl p-3.5 bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between gap-3 text-xs">
+          <div className="text-[#15803D] font-semibold">
+            <strong>{ackBanner.by}</strong> acknowledged the mentor summons: &quot;{ackBanner.text}&quot;
+          </div>
           <button
-            onClick={() => navigate('/lead/meeting')}
-            className="h-8 px-3.5 rounded-lg bg-[#BE123C] hover:bg-[#9F1239] text-white text-xs font-semibold shrink-0 transition-colors shadow-2xs"
+            type="button"
+            onClick={() => setAckBanner(null)}
+            className="text-[#15803D] font-bold hover:underline shrink-0"
           >
-            Schedule Consultation Now →
+            Dismiss
           </button>
         </div>
       )}
@@ -446,7 +531,7 @@ export const LeadDashboard: React.FC = () => {
               </button>
 
               <button
-                onClick={() => navigate('/lead/recruit-students')}
+                onClick={() => navigate('/team-formation/browse-students?isRecruitingMode=true')}
                 className="w-full p-3 rounded-xl border border-[#D6E4EE] hover:border-[#1D63ED] bg-slate-50/70 hover:bg-[#EFF6FF]/50 flex items-center justify-between text-left transition-colors"
               >
                 <div>
@@ -474,13 +559,11 @@ export const LeadDashboard: React.FC = () => {
           </div>
 
           {/* Authentic RVCE Academic Marks Breakdown */}
-          {isMarksVisible && (
-            <StudentAcademicMarksCard
-              evaluations={evaluations}
-              isMarksVisible={isMarksVisible}
-              loading={loading}
-            />
-          )}
+          <StudentAcademicMarksCard
+            evaluations={evaluations}
+            isMarksVisible={isMarksVisible}
+            loading={loading}
+          />
 
           {/* Lead-Editable Project Objectives Checklist */}
           {team && (

@@ -1,9 +1,19 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Menu, Bell, LogOut, Copy, Check, ChevronRight, User } from 'lucide-react';
+import { Menu, Bell, LogOut, Copy, Check, ChevronRight, User, BookOpen, ShieldCheck, Clock, Users } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
+import { TeamService } from '../../services/team.service';
+import { AppointmentService } from '../../services/appointment.service';
+
+interface TopbarNotificationItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  to: string;
+  badge?: string;
+}
 
 interface TopbarProps {
   onToggleSidebar: () => void;
@@ -19,9 +29,89 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleSidebar }) => {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [notifications, setNotifications] = useState<TopbarNotificationItem[]>([]);
+  const [notifLoading, setNotifLoading] = useState(false);
 
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+
+  const isLeader = Boolean(
+    isLead || (currentTeam && profile && currentTeam.leaderId === profile.id) || profile?.role === 'TEAM_LEAD'
+  );
+
+  const loadNotifications = useCallback(async () => {
+    if (!profile?.id) return;
+    setNotifLoading(true);
+    try {
+      const items: TopbarNotificationItem[] = [];
+      if (isMentor) {
+        const [mentorReqs, pendingApts] = await Promise.all([
+          TeamService.fetchIncomingMentorRequests(profile.id).catch(() => []),
+          AppointmentService.fetchPendingForMentor(profile.id).catch(() => []),
+        ]);
+        for (const r of mentorReqs) {
+          items.push({
+            id: `mr_${r.id}`,
+            title: `Mentorship Request: ${r.teamName || `Team #${r.teamId}`}`,
+            subtitle: r.projectTitle || 'Tap to review on Mentor Dashboard',
+            to: '/mentor/dashboard',
+            badge: 'Request',
+          });
+        }
+        for (const a of pendingApts) {
+          items.push({
+            id: `apt_${a.id}`,
+            title: `Meeting Request: ${a.teamName || `Team #${a.teamId}`}`,
+            subtitle: a.agenda || 'Pending appointment review',
+            to: '/mentor/triage',
+            badge: a.status === 'RESCHEDULED' ? 'Rescheduled' : 'Slot',
+          });
+        }
+      } else {
+        const [transfers, invites, joinReqs] = await Promise.all([
+          TeamService.fetchIncomingLeadTransfers(profile.id).catch(() => []),
+          TeamService.fetchTeamInvitations(profile.id).catch(() => []),
+          isLeader && currentTeam
+            ? TeamService.fetchJoinRequests(currentTeam.id, true).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+        for (const t of transfers) {
+          items.push({
+            id: `lt_${t.id}`,
+            title: `Leadership Transfer: ${t.teamName || `Team #${t.teamId}`}`,
+            subtitle: `From ${t.fromUserName || 'Team Lead'}`,
+            to: '/team-formation/invitations',
+            badge: 'Transfer',
+          });
+        }
+        for (const inv of invites) {
+          items.push({
+            id: `inv_${inv.id}`,
+            title: `Team Invitation: ${inv.teamName || `Team #${inv.teamId}`}`,
+            subtitle: inv.leaderName ? `Invited by ${inv.leaderName}` : 'Pending team invite',
+            to: '/team-formation/invitations',
+            badge: 'Invite',
+          });
+        }
+        for (const jr of joinReqs) {
+          items.push({
+            id: `jr_${jr.id}`,
+            title: `Join Request: ${jr.studentName || 'Student'}`,
+            subtitle: jr.studentUsn || jr.studentBranch || 'Awaiting lead review',
+            to: '/lead/join-requests',
+            badge: 'Join',
+          });
+        }
+      }
+      setNotifications(items);
+    } finally {
+      setNotifLoading(false);
+    }
+  }, [profile?.id, isMentor, isLeader, currentTeam]);
+
+  useEffect(() => {
+    loadNotifications();
+  }, [loadNotifications, location.pathname]);
 
   // Close popovers on click outside or Escape key
   useEffect(() => {
@@ -56,9 +146,6 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleSidebar }) => {
     return parts[0][0].toUpperCase();
   };
 
-  const isLeader = Boolean(
-    isLead || (currentTeam && profile && currentTeam.leaderId === profile.id) || profile?.role === 'TEAM_LEAD'
-  );
   const roleLabel = isMentor ? 'MENTOR' : isLeader ? 'TEAM LEAD' : 'STUDENT';
   const roleBadgeStyle = isMentor
     ? 'bg-[#EFF6FF] text-[#1D63ED] border border-[#BFDBFE]'
@@ -89,6 +176,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleSidebar }) => {
     if (p.includes('/queue-monitor')) return 'Appointment Scheduler';
     if (p.includes('/ledger')) return 'Official Ledger';
     if (p.includes('/add-team')) return 'Browse & Add Teams';
+    if (p.includes('/ai-assistant')) return 'AI CommandBot';
     if (p.includes('/profile/edit') || p.includes('/edit')) return 'Profile Settings';
     return 'Overview';
   };
@@ -168,32 +256,82 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleSidebar }) => {
           <button
             type="button"
             onClick={() => {
-              setNotificationsOpen((prev) => !prev);
+              const next = !notificationsOpen;
+              setNotificationsOpen(next);
               setProfileOpen(false);
+              if (next) loadNotifications();
             }}
-            aria-label="Notifications"
+            aria-label={`Notifications (${notifications.length} unread)`}
             aria-haspopup="menu"
             aria-expanded={notificationsOpen}
             className="relative w-8 h-8 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-slate-600 flex items-center justify-center transition-colors shadow-2xs"
           >
             <Bell className="w-4 h-4" />
+            {notifications.length > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#BE123C] text-white text-[9px] font-bold flex items-center justify-center">
+                {notifications.length > 9 ? '9+' : notifications.length}
+              </span>
+            )}
           </button>
 
           {notificationsOpen && (
             <div
               role="menu"
-              className="absolute right-0 mt-2 w-72 bg-white border border-[#D6E4EE] rounded-xl shadow-lg z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-100"
+              className="absolute right-0 mt-2 w-80 bg-white border border-[#D6E4EE] rounded-xl shadow-lg z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-100"
             >
               <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-                <span className="text-xs font-bold text-[#0A2540]">Notifications</span>
+                <span className="text-xs font-bold text-[#0A2540]">
+                  Notifications {notifications.length > 0 ? `(${notifications.length})` : ''}
+                </span>
+                {!isMentor && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotificationsOpen(false);
+                      navigate('/team-formation/invitations');
+                    }}
+                    className="text-[11px] font-semibold text-[#1D63ED] hover:underline"
+                  >
+                    View Invitations
+                  </button>
+                )}
               </div>
-              <div className="px-4 py-8 text-center">
-                <Bell className="w-6 h-6 text-slate-300 mx-auto mb-2" />
-                <p className="text-xs font-semibold text-[#0A2540]">You're all caught up</p>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  No unread notifications right now.
-                </p>
-              </div>
+              {notifLoading && notifications.length === 0 ? (
+                <div className="px-4 py-8 text-center text-xs text-slate-400">Checking updates...</div>
+              ) : notifications.length === 0 ? (
+                <div className="px-4 py-8 text-center">
+                  <Bell className="w-6 h-6 text-slate-300 mx-auto mb-2" />
+                  <p className="text-xs font-semibold text-[#0A2540]">You're all caught up</p>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    No pending requests or invitations right now.
+                  </p>
+                </div>
+              ) : (
+                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                  {notifications.map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setNotificationsOpen(false);
+                        navigate(n.to);
+                      }}
+                      className="w-full px-4 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#0A2540] truncate">{n.title}</div>
+                        <div className="text-[11px] text-slate-500 truncate mt-0.5">{n.subtitle}</div>
+                      </div>
+                      {n.badge && (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-[10px] font-bold">
+                          {n.badge}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -252,6 +390,32 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleSidebar }) => {
                 >
                   <User className="w-3.5 h-3.5 text-slate-400" />
                   <span>Profile Settings</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    navigate('/manual');
+                    setProfileOpen(false);
+                  }}
+                  className="w-full px-3 py-2 rounded-lg text-left font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-slate-400" />
+                  <span>User Manual</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    navigate('/privacy');
+                    setProfileOpen(false);
+                  }}
+                  className="w-full px-3 py-2 rounded-lg text-left font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Privacy Policy</span>
                 </button>
 
                 {!isMentor && Boolean(teamCode) && (

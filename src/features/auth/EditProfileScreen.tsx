@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Trash2, KeyRound, ShieldAlert, CheckCircle, ArrowLeft, LogOut } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Trash2, KeyRound, ShieldAlert, CheckCircle, ArrowLeft, LogOut, ShieldCheck, Download, Bell } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { AuthService } from '../../services/auth.service';
 import { AppCard } from '../../components/common/AppCard';
 import { PageHeader } from '../../components/common/PageHeader';
 import { Modal } from '../../components/common/Modal';
+import { validateStrongPassword } from '../../utils/auth-security';
+import { formatUserError } from '../../utils/errorSanitizer';
+import { BrowserNotificationService } from '../../utils/notifications';
 
 const BRANCHES = [
   'CSE',
@@ -42,7 +45,7 @@ const DEPARTMENTS = [
 ];
 
 export const EditProfileScreen: React.FC = () => {
-  const { profile, isMentor, refreshProfile, signOut } = useAuth();
+  const { user, profile, isMentor, refreshProfile, signOut } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -59,6 +62,16 @@ export const EditProfileScreen: React.FC = () => {
   const [skillInput, setSkillInput] = useState('');
   const [interests, setInterests] = useState<string[]>(profile?.interests || []);
   const [interestInput, setInterestInput] = useState('');
+  const [emailBroadcastsEnabled, setEmailBroadcastsEnabled] = useState<boolean>(
+    profile?.emailBroadcastsEnabled ?? true
+  );
+  const [directoryDiscoverable, setDirectoryDiscoverable] = useState<boolean>(
+    profile?.directoryDiscoverable ?? true
+  );
+  const [exportingData, setExportingData] = useState(false);
+
+  const isUsnLocked = Boolean(profile?.usn && profile.usn.trim().length > 0);
+  const isCodeFixed = Boolean(profile?.facultyCode && profile.facultyCode.trim().length > 0);
 
   const [saving, setSaving] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -66,6 +79,24 @@ export const EditProfileScreen: React.FC = () => {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordLoading, setPasswordLoading] = useState(false);
+  const [stepUpVerified, setStepUpVerified] = useState(false);
+  const [verifyingStepUp, setVerifyingStepUp] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    const checkStepUp = async () => {
+      if (!showPasswordModal || !user?.id) {
+        if (mounted) setStepUpVerified(false);
+        return;
+      }
+      const ok = await AuthService.isPasswordChangeAuthorized(user.id);
+      if (mounted) setStepUpVerified(ok);
+    };
+    checkStepUp();
+    return () => {
+      mounted = false;
+    };
+  }, [showPasswordModal, user?.id]);
 
   const addSkill = (e: React.KeyboardEvent | React.MouseEvent) => {
     if ('key' in e && e.key !== 'Enter') return;
@@ -113,21 +144,65 @@ export const EditProfileScreen: React.FC = () => {
         facultyCode: isMentor ? facultyCode.trim().toUpperCase() : undefined,
         skills: isMentor ? [] : skills,
         interests: isMentor ? [] : interests,
+        emailBroadcastsEnabled,
+        directoryDiscoverable: isMentor ? undefined : directoryDiscoverable,
       });
 
       await refreshProfile();
       showToast('Profile updated successfully.', 'success');
     } catch (err: any) {
-      showToast(err?.message || 'Failed to update profile', 'error');
+      showToast(formatUserError(err, 'Failed to update profile'), 'error');
     } finally {
       setSaving(false);
     }
   };
 
+  const handleDownloadPersonalData = async () => {
+    setExportingData(true);
+    try {
+      const archive = await AuthService.exportPersonalData();
+      const pretty = JSON.stringify(archive, null, 2);
+      const blob = new Blob([pretty], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const dateStamp = new Date().toISOString().split('T')[0];
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `trackment_personal_data_${dateStamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('Personal data archive exported.', 'success');
+    } catch (err) {
+      showToast(formatUserError(err, 'Could not export personal data. Please try again.'), 'error');
+    } finally {
+      setExportingData(false);
+    }
+  };
+
+  const handleStartGoogleStepUp = async () => {
+    if (!user?.id) {
+      showToast('Not signed in.', 'error');
+      return;
+    }
+    setVerifyingStepUp(true);
+    try {
+      await AuthService.beginPasswordChangeVerification(user.id);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to launch Google verification.', 'error');
+      setVerifyingStepUp(false);
+    }
+  };
+
   const handlePasswordUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 6) {
-      showToast('Password must be at least 6 characters long.', 'error');
+    if (!stepUpVerified) {
+      showToast('Please verify with Google before changing your password.', 'error');
+      return;
+    }
+    const policyError = validateStrongPassword(newPassword);
+    if (policyError) {
+      showToast(policyError, 'error');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -142,6 +217,7 @@ export const EditProfileScreen: React.FC = () => {
       setShowPasswordModal(false);
       setNewPassword('');
       setConfirmPassword('');
+      setStepUpVerified(false);
     } catch (err: any) {
       showToast(err?.message || 'Failed to update password', 'error');
     } finally {
@@ -218,15 +294,17 @@ export const EditProfileScreen: React.FC = () => {
               >
                 <div className="form-group">
                   <label className="form-label" htmlFor="edit-usn">
-                    USN
+                    USN {isUsnLocked ? '(Locked)' : ''}
                   </label>
                   <input
                     id="edit-usn"
                     type="text"
                     required
+                    disabled={isUsnLocked}
                     value={usn}
                     onChange={(e) => setUsn(e.target.value.toUpperCase())}
                     className="form-input"
+                    style={isUsnLocked ? { background: '#F1F6F8', color: '#5E788C', cursor: 'not-allowed' } : undefined}
                   />
                 </div>
 
@@ -405,15 +483,17 @@ export const EditProfileScreen: React.FC = () => {
 
               <div className="form-group">
                 <label className="form-label" htmlFor="edit-faccode">
-                  Faculty Code
+                  Faculty Code {isCodeFixed ? '(Locked)' : ''}
                 </label>
                 <input
                   id="edit-faccode"
                   type="text"
                   required
+                  disabled={isCodeFixed}
                   value={facultyCode}
                   onChange={(e) => setFacultyCode(e.target.value.toUpperCase())}
                   className="form-input"
+                  style={isCodeFixed ? { background: '#F1F6F8', color: '#5E788C', cursor: 'not-allowed' } : undefined}
                 />
               </div>
             </>
@@ -425,6 +505,89 @@ export const EditProfileScreen: React.FC = () => {
             </button>
           </div>
         </form>
+      </AppCard>
+
+      {/* Privacy, Permissions & Data Rights Card */}
+      <AppCard
+        title="Privacy, Permissions & Your Data"
+        subtitle="Manage optional communications, directory visibility, and download a full copy of your TrackMent records."
+      >
+        <div className="space-y-3 text-xs">
+          {!isMentor && (
+            <label className="flex items-start justify-between gap-3 p-3 rounded-xl border border-[#D6E4EE] bg-slate-50/70 cursor-pointer">
+              <div>
+                <div className="font-bold text-[#0A2540]">Show in Team Formation Student Directory</div>
+                <div className="text-slate-500 mt-0.5">
+                  Allows unteamed peers to invite you (email hidden, USN masked). Click Save Profile Changes above to persist.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={directoryDiscoverable}
+                onChange={(e) => setDirectoryDiscoverable(e.target.checked)}
+                className="mt-1"
+              />
+            </label>
+          )}
+
+          <label className="flex items-start justify-between gap-3 p-3 rounded-xl border border-[#D6E4EE] bg-slate-50/70 cursor-pointer">
+            <div>
+              <div className="font-bold text-[#0A2540]">Receive Faculty Broadcast Announcements by Email</div>
+              <div className="text-slate-500 mt-0.5">
+                Urgent consultation summons &amp; appointment updates remain active. Click Save Profile Changes above to persist.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={emailBroadcastsEnabled}
+              onChange={(e) => setEmailBroadcastsEnabled(e.target.checked)}
+              className="mt-1"
+            />
+          </label>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={exportingData}
+              onClick={handleDownloadPersonalData}
+              className="btn btn-sm"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <Download size={14} />
+              <span>{exportingData ? 'Preparing Archive...' : 'Download My Data (JSON)'}</span>
+            </button>
+
+            {!isMentor && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await BrowserNotificationService.requestPermission();
+                  showToast(
+                    res === 'granted'
+                      ? 'Browser push notifications enabled.'
+                      : `Notification status: ${res}`,
+                    res === 'granted' ? 'success' : 'info'
+                  );
+                }}
+                className="btn btn-sm"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <Bell size={14} />
+                <span>Enable Push Alerts</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-4 pt-1 text-[12px] font-semibold">
+            <Link to="/privacy" className="text-[#1D63ED] hover:underline inline-flex items-center gap-1">
+              <ShieldCheck size={13} />
+              <span>Privacy Policy</span>
+            </Link>
+            <Link to="/terms" className="text-[#1D63ED] hover:underline">
+              Terms of Service
+            </Link>
+          </div>
+        </div>
       </AppCard>
 
       {/* Security & Password Card */}
@@ -518,16 +681,57 @@ export const EditProfileScreen: React.FC = () => {
         title="Set / Update Password"
         subtitle="Create a secure password for your TrackMent account."
       >
+        {!stepUpVerified ? (
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: '8px',
+              background: 'rgba(11, 77, 136, 0.06)',
+              border: '1px solid rgba(11, 77, 136, 0.25)',
+              marginBottom: '16px',
+            }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 700, color: '#102F48', marginBottom: 4 }}>
+              Google Verification Required
+            </div>
+            <div style={{ fontSize: 12, color: '#70899A', marginBottom: 10 }}>
+              Confirm your @rvce.edu.in Google session within the last 5 minutes to set or change your password.
+            </div>
+            <button
+              type="button"
+              onClick={handleStartGoogleStepUp}
+              disabled={verifyingStepUp}
+              className="btn btn-primary"
+            >
+              {verifyingStepUp ? 'Redirecting to Google...' : 'Verify with Google'}
+            </button>
+          </div>
+        ) : (
+          <div
+            style={{
+              padding: '8px 12px',
+              borderRadius: '8px',
+              background: 'rgba(16, 124, 65, 0.08)',
+              border: '1px solid rgba(16, 124, 65, 0.3)',
+              color: '#107C41',
+              fontSize: 12,
+              fontWeight: 700,
+              marginBottom: 14,
+            }}
+          >
+            Google verification active.
+          </div>
+        )}
         <form onSubmit={handlePasswordUpdate}>
           <div className="form-group">
             <label className="form-label" htmlFor="new-pw">
-              New Password (minimum 6 characters)
+              New Password (minimum 8 characters, include a letter and number)
             </label>
             <input
               id="new-pw"
               type="password"
               required
-              minLength={6}
+              minLength={8}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               className="form-input"
@@ -543,7 +747,7 @@ export const EditProfileScreen: React.FC = () => {
               id="confirm-pw"
               type="password"
               required
-              minLength={6}
+              minLength={8}
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               className="form-input"
@@ -555,7 +759,7 @@ export const EditProfileScreen: React.FC = () => {
             <button type="button" onClick={() => setShowPasswordModal(false)} className="btn">
               Cancel
             </button>
-            <button type="submit" disabled={passwordLoading} className="btn btn-primary">
+            <button type="submit" disabled={passwordLoading || !stepUpVerified} className="btn btn-primary">
               {passwordLoading ? 'Updating...' : 'Save Password'}
             </button>
           </div>

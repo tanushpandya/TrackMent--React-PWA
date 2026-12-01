@@ -1,23 +1,11 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Users,
   Calendar,
-  Clock,
-  UserPlus,
-  Eye,
-  EyeOff,
-  Download,
   Megaphone,
   Search,
   ArrowUpDown,
-  FileText,
-  CheckCircle2,
-  XCircle,
-  ExternalLink,
-  ChevronRight,
-  BookOpen,
-  Sparkles,
   Loader2,
   RefreshCw,
   Award,
@@ -25,6 +13,10 @@ import {
   BarChart3,
   List,
   X,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Inbox,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -32,9 +24,31 @@ import { TeamService } from '../../services/team.service';
 import { AppointmentService } from '../../services/appointment.service';
 import { FeedbackService } from '../../services/feedback.service';
 import { supabase } from '../../services/supabase';
-import { TeamModel, MentorRequestModel, AppointmentModel } from '../../types';
+import {
+  TeamModel,
+  MentorRequestModel,
+  AppointmentModel,
+  ProfileModel,
+  TeamEvaluation,
+} from '../../types';
 import { ExtractMarksDialog } from './ExtractMarksDialog';
 import { MentorGanttChart } from './MentorGanttChart';
+import {
+  AssignedTeamsDialog,
+  MentorTeamSortOption,
+} from '../../components/mentor/AssignedTeamsDialog';
+import { MentorAiFloatingMascot } from '../../components/mentor/MentorAiFloatingMascot';
+import { formatUserError } from '../../utils/errorSanitizer';
+
+const findPhaseScore = (evals: TeamEvaluation[], phaseNum: 1 | 2 | 3): number | null => {
+  const match = evals.find((e) => {
+    const name = (e.phaseName || '').toLowerCase();
+    if (phaseNum === 1) return name.includes('1') || name.includes('synopsis') || name.includes('arch');
+    if (phaseNum === 2) return name.includes('2') || name.includes('milestone');
+    return name.includes('3') || name.includes('final') || name.includes('defense') || name.includes('cie') || name.includes('viva');
+  });
+  return match?.totalMarks ?? null;
+};
 
 export const MentorDashboard: React.FC = () => {
   const { user } = useAuth();
@@ -42,13 +56,17 @@ export const MentorDashboard: React.FC = () => {
   const navigate = useNavigate();
 
   const [teams, setTeams] = useState<TeamModel[]>([]);
+  const [rostersByTeam, setRostersByTeam] = useState<Record<number, ProfileModel[]>>({});
+  const [evalsByTeam, setEvalsByTeam] = useState<Record<number, TeamEvaluation[]>>({});
   const [incomingRequests, setIncomingRequests] = useState<MentorRequestModel[]>([]);
   const [pendingAppointments, setPendingAppointments] = useState<AppointmentModel[]>([]);
+  const [confirmedAppointments, setConfirmedAppointments] = useState<AppointmentModel[]>([]);
   const [loading, setLoading] = useState(true);
+  const [actingRequestId, setActingRequestId] = useState<number | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTrack, setSelectedTrack] = useState('ALL');
-  const [sortBy, setSortBy] = useState<'name' | 'progress' | 'recent'>('name');
+  const [sortBy, setSortBy] = useState<MentorTeamSortOption>('nameAsc');
   const [viewMode, setViewMode] = useState<'table' | 'gantt'>('table');
   const [selectedGanttTeamId, setSelectedGanttTeamId] = useState<number | undefined>(undefined);
 
@@ -56,58 +74,46 @@ export const MentorDashboard: React.FC = () => {
   const [isMarksVisible, setIsMarksVisible] = useState(false);
   const [updatingMarksVis, setUpdatingMarksVis] = useState(false);
 
-  // Broadcast Notice Banner & Modal
-  const [bannerDismissed, setBannerDismissed] = useState(false);
+  // Modals
+  const [isAssignedTeamsOpen, setIsAssignedTeamsOpen] = useState(false);
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
   const [broadcastCategory, setBroadcastCategory] = useState('General Notice');
   const [broadcastSubject, setBroadcastSubject] = useState('');
   const [broadcastMessage, setBroadcastMessage] = useState('');
+  const [recipientCount, setRecipientCount] = useState<number | null>(null);
   const [isBroadcasting, setIsBroadcasting] = useState(false);
-
-  // Extract Marks Modal
   const [isExtractMarksOpen, setIsExtractMarksOpen] = useState(false);
 
   const loadDashboardData = useCallback(async () => {
     if (!user) return;
     try {
       setLoading(true);
-      const [mentorTeams, requests, pendingApts] = await Promise.all([
+      const [mentorTeams, requests, pendingApts, confirmedApts] = await Promise.all([
         TeamService.fetchMentorTeams(user.id),
         TeamService.fetchIncomingMentorRequests(user.id),
         AppointmentService.fetchPendingForMentor(user.id),
+        AppointmentService.fetchConfirmedForMentor(user.id),
       ]);
-
-      if (mentorTeams.length === 0 && user.id === '00000000-0000-0000-0000-000000000001') {
-        const devTeams: TeamModel[] = [
-          { id: 1, teamCode: 'BB-01', teamName: 'BlackBox', projectTitle: 'Sentinel X — AI Intrusion Detection System', projectGist: 'AI-driven intrusion detection framework ingesting high-volume flow data.', theme: 'Artificial Intelligence', branch: 'CSE', leaderId: 'lead-1', currentProgressPct: 81 },
-          { id: 2, teamCode: 'CW-02', teamName: 'Change_The_World', projectTitle: 'EcoGrid — Microgrid Energy Balancing', projectGist: 'Decentralized peer-to-peer renewable distribution network.', theme: 'Sustainability & GreenTech', branch: 'CSE', leaderId: 'lead-2', currentProgressPct: 86 },
-          { id: 3, teamCode: 'DR-03', teamName: 'DRISHTI', projectTitle: 'DrishtiNet — Assistive Audio Navigation', projectGist: 'Real-time spatial audio guidance for visually impaired campus navigation.', theme: 'Computer Vision', branch: 'AIML', leaderId: 'lead-3', currentProgressPct: 90 },
-          { id: 4, teamCode: 'NG-04', teamName: 'NexaGrid', projectTitle: 'NexaGrid — Predictive EV Charging Balancer', projectGist: 'Smart grid optimization using transformer-based load forecasting.', theme: 'Smart Energy & IoT', branch: 'CSE', leaderId: 'lead-4', currentProgressPct: 80 },
-          { id: 5, teamCode: 'AS-05', teamName: 'AeroSense', projectTitle: 'AeroSense — Autonomous Drone Telemetry Mesh', projectGist: 'Environmental air quality swarm monitoring with dynamic flight paths.', theme: 'IoT & Robotics', branch: 'AIML', leaderId: 'lead-5', currentProgressPct: 84 },
-          { id: 6, teamCode: 'MC-06', teamName: 'MedChain', projectTitle: 'MedChain — Zero-Knowledge EHR Exchange', projectGist: 'Privacy-preserving cryptographic ledger for medical health records.', theme: 'HealthTech & Cryptography', branch: 'ISE', leaderId: 'lead-6', currentProgressPct: 83 },
-          { id: 7, teamCode: 'KP-07', teamName: 'KisanPulse', projectTitle: 'KisanPulse — Hyperspectral Crop Diagnostics', projectGist: 'Edge-AI pest detection and micro-nutrient advisory for horticulture.', theme: 'AgriTech AI', branch: 'CSE', leaderId: 'lead-7', currentProgressPct: 89 },
-          { id: 8, teamCode: 'VN-08', teamName: 'VayuNet', projectTitle: 'VayuNet — Micro-Climate Urban Canopy Sensor', projectGist: 'Low-power LoRaWAN sensor network measuring localized thermal islands.', theme: 'CleanTech & Embedded', branch: 'ECE', leaderId: 'lead-8', currentProgressPct: 77 },
-          { id: 9, teamCode: 'CV-09', teamName: 'CodeVault', projectTitle: 'CodeVault — eBPF Container Anomaly Shield', projectGist: 'Kernel-space runtime behavioral analysis isolating rogue container pods.', theme: 'Cloud Security', branch: 'CY', leaderId: 'lead-9', currentProgressPct: 86 },
-          { id: 10, teamCode: 'OR-10', teamName: 'OptiRoute', projectTitle: 'OptiRoute — Multi-Modal Campus Transit', projectGist: 'Real-time campus shuttle scheduling and dynamic carpooling optimizer.', theme: 'Operations Research', branch: 'CSE', leaderId: 'lead-10', currentProgressPct: 76 },
-        ];
-        const devApts: AppointmentModel[] = [
-          { id: 1, teamId: 2, requestedBy: 'lead-2', mentorId: user.id, requestedSlot: '11:00 AM', status: 'REQUESTED', agenda: 'Phase 2 Architecture Review & Milestone Submission', teamName: 'Change_The_World' },
-          { id: 2, teamId: 3, requestedBy: 'lead-3', mentorId: user.id, requestedSlot: '02:00 PM', status: 'REQUESTED', agenda: 'Spatial Audio Latency Benchmarks Consultation', teamName: 'DRISHTI' },
-        ];
-        setTeams(devTeams);
-        setIncomingRequests([]);
-        setPendingAppointments(devApts);
-        setIsMarksVisible(true);
-        return;
-      }
 
       setTeams(mentorTeams);
       setIncomingRequests(requests);
       setPendingAppointments(pendingApts);
+      setConfirmedAppointments(confirmedApts);
 
-      if (mentorTeams.length > 0) {
-        const vis = await TeamService.fetchMarksVisibility(mentorTeams[0].id);
+      const teamIds = mentorTeams.map((t) => t.id);
+      if (teamIds.length > 0) {
+        const [rosters, evals, vis] = await Promise.all([
+          TeamService.fetchBatchRosters(teamIds),
+          TeamService.fetchBatchTeamEvaluations(teamIds),
+          TeamService.fetchMarksVisibility(teamIds[0]),
+        ]);
+        setRostersByTeam(rosters);
+        setEvalsByTeam(evals);
         setIsMarksVisible(vis);
+      } else {
+        setRostersByTeam({});
+        setEvalsByTeam({});
+        setIsMarksVisible(false);
       }
     } catch (e) {
       console.error('Failed to load mentor dashboard data:', e);
@@ -121,32 +127,71 @@ export const MentorDashboard: React.FC = () => {
     loadDashboardData();
 
     if (!user) return;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleReload = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        loadDashboardData();
+      }, 400);
+    };
+
     const channel = supabase
       .channel(`realtime:mentor_dashboard_${user.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'appointments' }, () => {
-        loadDashboardData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'mentor_requests' }, () => {
-        loadDashboardData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'teams' }, () => {
-        loadDashboardData();
-      })
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'appointments', filter: `mentor_id=eq.${user.id}` },
+        scheduleReload
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'mentor_requests', filter: `mentor_id=eq.${user.id}` },
+        scheduleReload
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'teams', filter: `mentor_id=eq.${user.id}` },
+        scheduleReload
+      )
       .subscribe();
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
   }, [user, loadDashboardData]);
 
+  // Resolve real student email recipient count when broadcast modal opens
+  useEffect(() => {
+    if (!isBroadcastOpen || teams.length === 0) {
+      if (!isBroadcastOpen) setRecipientCount(null);
+      return;
+    }
+    let active = true;
+    FeedbackService.fetchAllMenteesEmailsForTeams(teams.map((t) => t.id))
+      .then((emails) => {
+        if (active) setRecipientCount(emails.length);
+      })
+      .catch(() => {
+        if (active) setRecipientCount(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isBroadcastOpen, teams]);
+
   const handleRespondToMentorRequest = async (requestId: number, accept: boolean) => {
+    setActingRequestId(requestId);
     try {
       await TeamService.respondToMentorRequest(requestId, accept);
-      showToast(accept ? 'Mentorship request accepted!' : 'Mentorship request declined.', accept ? 'success' : 'info');
+      showToast(
+        accept ? 'Mentorship request accepted!' : 'Mentorship request declined.',
+        accept ? 'success' : 'info'
+      );
       await loadDashboardData();
     } catch (e: any) {
-      console.error('Error responding to mentor request:', e);
-      showToast(e?.message || 'Could not process response.', 'error');
+      showToast(formatUserError(e, 'Could not process mentorship request.'), 'error');
+    } finally {
+      setActingRequestId(null);
     }
   };
 
@@ -167,8 +212,7 @@ export const MentorDashboard: React.FC = () => {
         'success'
       );
     } catch (e: any) {
-      console.error('Failed to update marks visibility:', e);
-      showToast('Failed to update marks visibility', 'error');
+      showToast(formatUserError(e, 'Failed to update marks visibility.'), 'error');
     } finally {
       setUpdatingMarksVis(false);
     }
@@ -195,48 +239,99 @@ export const MentorDashboard: React.FC = () => {
         category: broadcastCategory,
       });
 
-      showToast(`Broadcast notice sent to all ${teams.length} assigned teams.`, 'success');
+      showToast(`Broadcast notice sent across ${teams.length} assigned teams.`, 'success');
       setBroadcastSubject('');
       setBroadcastMessage('');
       setIsBroadcastOpen(false);
     } catch (e: any) {
-      showToast(e?.message || 'Could not send broadcast.', 'error');
+      showToast(formatUserError(e, 'Could not send broadcast.'), 'error');
     } finally {
       setIsBroadcasting(false);
     }
   };
 
-  // Derive unique tracks for filtering
-  const uniqueTracks = Array.from(new Set(teams.map((t) => t.theme || 'Computer Science'))).filter(Boolean);
+  const getLeaderForTeam = useCallback(
+    (team: TeamModel): ProfileModel | undefined => {
+      const roster = rostersByTeam[team.id] || [];
+      return roster.find((m) => m.id === team.leaderId || m.role === 'TEAM_LEAD') || roster[0];
+    },
+    [rostersByTeam]
+  );
 
-  // Filter & sort teams
-  const filteredTeams = teams.filter((t) => {
+  const uniqueTracks = useMemo(
+    () => Array.from(new Set(teams.map((t) => t.theme || '').filter(Boolean))),
+    [teams]
+  );
+
+  const sortedTeams = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    const matchesSearch =
-      !q ||
-      t.teamName.toLowerCase().includes(q) ||
-      t.projectTitle.toLowerCase().includes(q) ||
-      (t.theme && t.theme.toLowerCase().includes(q)) ||
-      (t.branch && t.branch.toLowerCase().includes(q));
+    const filtered = teams.filter((t) => {
+      const roster = rostersByTeam[t.id] || [];
+      const matchesRoster = roster.some(
+        (m) =>
+          m.fullName.toLowerCase().includes(q) ||
+          (m.usn || '').toLowerCase().includes(q)
+      );
+      const matchesSearch =
+        !q ||
+        t.teamName.toLowerCase().includes(q) ||
+        t.teamCode.toLowerCase().includes(q) ||
+        t.projectTitle.toLowerCase().includes(q) ||
+        (t.theme && t.theme.toLowerCase().includes(q)) ||
+        (t.branch && t.branch.toLowerCase().includes(q)) ||
+        matchesRoster;
 
-    const matchesTrack = selectedTrack === 'ALL' || t.theme === selectedTrack;
-    return matchesSearch && matchesTrack;
-  });
+      const matchesTrack = selectedTrack === 'ALL' || t.theme === selectedTrack;
+      return matchesSearch && matchesTrack;
+    });
 
-  const sortedTeams = [...filteredTeams].sort((a, b) => {
-    if (sortBy === 'name') return a.teamName.localeCompare(b.teamName);
-    if (sortBy === 'progress') return (b.currentProgressPct || 0) - (a.currentProgressPct || 0);
-    return b.id - a.id;
-  });
+    return [...filtered].sort((a, b) => {
+      switch (sortBy) {
+        case 'nameAsc':
+          return a.teamName.localeCompare(b.teamName);
+        case 'nameDesc':
+          return b.teamName.localeCompare(a.teamName);
+        case 'leaderAsc': {
+          const leadA = getLeaderForTeam(a)?.fullName || a.teamName;
+          const leadB = getLeaderForTeam(b)?.fullName || b.teamName;
+          return leadA.localeCompare(leadB);
+        }
+        case 'progressDesc':
+          return (b.currentProgressPct || 0) - (a.currentProgressPct || 0);
+        case 'progressAsc':
+          return (a.currentProgressPct || 0) - (b.currentProgressPct || 0);
+        case 'mostRecent':
+        default:
+          return b.id - a.id;
+      }
+    });
+  }, [teams, rostersByTeam, searchQuery, selectedTrack, sortBy, getLeaderForTeam]);
 
-  // Calculate cohort metrics
-  const avgCohortProgress = teams.length > 0
-    ? Math.round(teams.reduce((acc, t) => acc + (t.currentProgressPct || 0), 0) / teams.length)
-    : 0;
+  const avgCohortProgress =
+    teams.length > 0
+      ? Math.round(
+          teams.reduce((acc, t) => acc + (t.currentProgressPct || 0), 0) / teams.length
+        )
+      : 0;
+
+  const nextConfirmedMeeting = useMemo(() => {
+    const upcoming = [...confirmedAppointments]
+      .filter((a) => new Date(a.confirmedSlot || a.requestedSlot).getTime() >= Date.now() - 30 * 60 * 1000)
+      .sort(
+        (a, b) =>
+          new Date(a.confirmedSlot || a.requestedSlot).getTime() -
+          new Date(b.confirmedSlot || b.requestedSlot).getTime()
+      );
+    return upcoming[0] || null;
+  }, [confirmedAppointments]);
+
+  const nextMeetingTeam = nextConfirmedMeeting
+    ? teams.find((t) => t.id === nextConfirmedMeeting.teamId)
+    : undefined;
 
   return (
-    <div className="space-y-5">
-      {/* 4-Column Top KPI Strip (Clean Desktop Grid of White Surface Cards) */}
+    <div className="space-y-5 pb-16">
+      {/* 4-Column Top KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Assigned Teams */}
         <div className="surface-card p-5 flex flex-col justify-between gap-3">
@@ -245,7 +340,13 @@ export const MentorDashboard: React.FC = () => {
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Assigned Teams</div>
               <div className="mt-1.5 flex items-baseline gap-2.5">
                 <span className="text-3xl font-bold font-mono text-[#0A2540] tabular-nums">{teams.length}</span>
-                <span className="text-xs font-medium text-slate-500">Active mentored teams</span>
+                <button
+                  type="button"
+                  onClick={() => setIsAssignedTeamsOpen(true)}
+                  className="text-xs font-semibold text-[#1D63ED] hover:underline"
+                >
+                  View Directory
+                </button>
               </div>
             </div>
             <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D63ED] flex items-center justify-center shrink-0">
@@ -322,14 +423,13 @@ export const MentorDashboard: React.FC = () => {
                 </strong>
               </div>
             </div>
-            {/* Release / Hide Switch */}
             <button
               type="button"
               role="switch"
               aria-checked={isMarksVisible}
               onClick={handleToggleMarksVisibility}
-              disabled={updatingMarksVis}
-              className={`w-11 h-6 rounded-full p-0.5 flex items-center transition-colors cursor-pointer shrink-0 ${
+              disabled={updatingMarksVis || teams.length === 0}
+              className={`w-11 h-6 rounded-full p-0.5 flex items-center transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
                 isMarksVisible ? 'bg-[#15803D]' : 'bg-slate-300'
               }`}
             >
@@ -342,13 +442,145 @@ export const MentorDashboard: React.FC = () => {
           </div>
           <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
             <span className="text-slate-500">Live for all teams</span>
-            <button type="button" onClick={() => setIsBroadcastOpen(true)} className="font-semibold text-[#1D63ED] hover:underline inline-flex items-center gap-1">
+            <button
+              type="button"
+              disabled={teams.length === 0}
+              onClick={() => setIsBroadcastOpen(true)}
+              className="font-semibold text-[#1D63ED] hover:underline inline-flex items-center gap-1 disabled:opacity-50"
+            >
               <Megaphone className="w-3.5 h-3.5" />
               <span>Broadcast Notice</span>
             </button>
           </div>
         </div>
       </div>
+
+      {/* Next Scheduled Meeting Banner (if confirmed meeting exists) */}
+      {nextConfirmedMeeting && (
+        <div className="surface-card p-4 border-l-4 border-l-[#15803D] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-[#ECFDF5] border border-[#A7F3D0] text-[#15803D] flex items-center justify-center shrink-0">
+              <Clock className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wide text-[#15803D]">
+                Next Scheduled Consultation
+              </div>
+              <div className="text-xs font-bold text-[#0A2540] truncate">
+                {nextMeetingTeam?.teamName || nextConfirmedMeeting.teamName || `Team #${nextConfirmedMeeting.teamId}`} ·{' '}
+                {new Date(nextConfirmedMeeting.confirmedSlot || nextConfirmedMeeting.requestedSlot).toLocaleString([], {
+                  weekday: 'short',
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </div>
+              {nextConfirmedMeeting.agenda && (
+                <div className="text-[11px] text-slate-500 truncate">{nextConfirmedMeeting.agenda}</div>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                navigate(
+                  `/mentor/ledger?teamId=${nextConfirmedMeeting.teamId}&appointmentId=${nextConfirmedMeeting.id}`
+                )
+              }
+              className="h-8 px-3 rounded-lg bg-[#15803D] hover:bg-emerald-800 text-white text-xs font-semibold"
+            >
+              Log Attendance &amp; Notes
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/mentor/queue-monitor')}
+              className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+            >
+              Queue
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Incoming Mentorship Requests */}
+      {incomingRequests.length > 0 && (
+        <div className="surface-card p-5 border border-[#BFDBFE] bg-[#F8FBFF] space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Inbox className="w-4 h-4 text-[#1D63ED]" />
+              <h2 className="text-[14px] font-bold text-[#0A2540]">
+                Incoming Mentorship Requests ({incomingRequests.length})
+              </h2>
+            </div>
+            <span className="text-[11px] font-semibold text-[#1D63ED]">Action Required</span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {incomingRequests.map((req) => {
+              const acting = actingRequestId === req.id;
+              return (
+                <div
+                  key={req.id}
+                  className="p-4 rounded-xl bg-white border border-[#D6E4EE] flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-bold text-xs text-[#0A2540]">
+                        {req.teamName || `Team #${req.teamId}`}
+                      </span>
+                      {req.teamCode && (
+                        <span className="px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D63ED] text-[10px] font-bold font-mono">
+                          {req.teamCode}
+                        </span>
+                      )}
+                    </div>
+                    {req.projectTitle && (
+                      <div className="text-xs font-semibold text-slate-700">{req.projectTitle}</div>
+                    )}
+                    <div className="text-[11px] text-slate-500">
+                      {req.leaderName ? `Lead: ${req.leaderName}` : ''}
+                      {req.leaderUsn ? ` (${req.leaderUsn})` : ''}
+                      {req.branch ? ` · ${req.branch}` : ''}
+                      {req.theme ? ` · ${req.theme}` : ''}
+                    </div>
+                    {req.message && (
+                      <p className="text-xs text-slate-600 bg-slate-50 p-2 rounded-lg border border-slate-100 mt-1">
+                        "{req.message}"
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      disabled={acting}
+                      onClick={() => handleRespondToMentorRequest(req.id, false)}
+                      className="h-8 px-3 rounded-lg border border-[#FECDD3] bg-white hover:bg-[#FFF1F2] text-[#BE123C] text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <XCircle className="w-3.5 h-3.5" /> Decline
+                    </button>
+                    <button
+                      type="button"
+                      disabled={acting}
+                      onClick={() => handleRespondToMentorRequest(req.id, true)}
+                      className="h-8 px-3.5 rounded-lg bg-[#15803D] hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                    >
+                      {acting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      )}
+                      Accept Team
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Global Search + Track & Sort Filter Bar */}
       <div className="surface-card p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -358,13 +590,12 @@ export const MentorDashboard: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter by team name, project, track or branch..."
+            placeholder="Filter by team name, code, leader name, USN, project or branch..."
             className="w-full h-9 pl-9 pr-3 rounded-lg border border-[#D6E4EE] bg-slate-50/60 focus:bg-white focus:border-[#1D63ED] text-xs text-[#0A2540] placeholder:text-slate-400 outline-none transition-colors"
           />
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
-          {/* Track Filter */}
           <div className="flex items-center gap-1.5 text-xs text-slate-500">
             <Filter className="w-3.5 h-3.5 text-slate-400" />
             <select
@@ -381,21 +612,22 @@ export const MentorDashboard: React.FC = () => {
             </select>
           </div>
 
-          {/* Sort By */}
           <div className="flex items-center gap-1.5 text-xs text-slate-500">
             <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
+              onChange={(e) => setSortBy(e.target.value as MentorTeamSortOption)}
               className="h-9 px-2.5 rounded-lg border border-[#D6E4EE] bg-white text-xs font-semibold text-[#0A2540] outline-none focus:border-[#1D63ED]"
             >
-              <option value="name">Sort by Name</option>
-              <option value="progress">Sort by Score / Progress</option>
-              <option value="recent">Sort by Recent</option>
+              <option value="nameAsc">Team Name (A–Z)</option>
+              <option value="nameDesc">Team Name (Z–A)</option>
+              <option value="leaderAsc">Leader Name (A–Z)</option>
+              <option value="progressDesc">Progress (High–Low)</option>
+              <option value="progressAsc">Progress (Low–High)</option>
+              <option value="mostRecent">Most Recent</option>
             </select>
           </div>
 
-          {/* View Switcher: Cohort Table vs Gantt Timeline */}
           <div className="inline-flex rounded-lg border border-[#D6E4EE] bg-slate-50 p-0.5">
             <button
               type="button"
@@ -424,6 +656,7 @@ export const MentorDashboard: React.FC = () => {
           </div>
 
           <button
+            type="button"
             onClick={loadDashboardData}
             title="Refresh Teams"
             className="h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 inline-flex items-center gap-1.5 transition-colors"
@@ -434,7 +667,7 @@ export const MentorDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Gantt Chart View OR 6-Column Assigned Teams Table */}
+      {/* Gantt Chart OR Assigned Teams Table */}
       {viewMode === 'gantt' ? (
         <div className="surface-card p-5">
           <MentorGanttChart
@@ -444,132 +677,170 @@ export const MentorDashboard: React.FC = () => {
           />
         </div>
       ) : (
-      <div className="surface-card overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#D6E4EE] flex items-center justify-between">
-          <div>
-            <h2 className="text-[14.5px] font-bold text-[#0A2540]">
-              Assigned Teams ({sortedTeams.length})
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Review continuous CIE evaluations, milestone submissions and log official attendance.
-            </p>
+        <div className="surface-card overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#D6E4EE] flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h2 className="text-[14.5px] font-bold text-[#0A2540]">
+                Assigned Teams ({sortedTeams.length})
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Review continuous CIE evaluations (40 + 60 + 100 = 200), milestone progress and official attendance.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsAssignedTeamsOpen(true)}
+              className="px-2.5 py-1 rounded-md bg-[#EFF6FF] hover:bg-blue-100 text-[#1D63ED] border border-[#BFDBFE] text-xs font-bold font-mono"
+            >
+              Quick Team Switcher ({teams.length})
+            </button>
           </div>
-          <span className="px-2.5 py-0.5 rounded-md bg-[#EFF6FF] text-[#1D63ED] border border-[#BFDBFE] text-xs font-bold font-mono">
-            RVCE Autonomous 2026
-          </span>
+
+          {sortedTeams.length === 0 ? (
+            <div className="p-12 text-center space-y-2">
+              <Users className="w-8 h-8 text-slate-400 mx-auto" />
+              <p className="text-sm font-semibold text-[#0A2540]">
+                {teams.length === 0 ? 'No teams assigned yet' : 'No assigned teams match your filter'}
+              </p>
+              <p className="text-xs text-slate-500">
+                {teams.length === 0
+                  ? 'Accept incoming requests or claim student teams from the pool.'
+                  : 'Try adjusting your search query or track filter.'}
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50/90 border-b border-[#D6E4EE] text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    <th className="py-3 px-5">Team &amp; Project</th>
+                    <th className="py-3 px-4">Team Leader &amp; Cohort</th>
+                    <th className="py-3 px-4">Track &amp; Branch</th>
+                    <th className="py-3 px-4">Academic Marks (RVCE 200)</th>
+                    <th className="py-3 px-4">Progress</th>
+                    <th className="py-3 px-5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E6EEF5] text-[13px]">
+                  {sortedTeams.map((team) => {
+                    const roster = rostersByTeam[team.id] || [];
+                    const leader = getLeaderForTeam(team);
+                    const evals = evalsByTeam[team.id] || [];
+                    const p1 = findPhaseScore(evals, 1);
+                    const p2 = findPhaseScore(evals, 2);
+                    const p3 = findPhaseScore(evals, 3);
+                    const total = (p1 ?? 0) + (p2 ?? 0) + (p3 ?? 0);
+                    const hasAnyMarks = p1 !== null || p2 !== null || p3 !== null;
+
+                    return (
+                      <tr
+                        key={team.id}
+                        onClick={() => navigate(`/mentor/team-info?teamId=${team.id}`)}
+                        className="hover:bg-slate-50/80 cursor-pointer transition-colors group"
+                      >
+                        <td className="py-3.5 px-5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-[#0A2540] group-hover:text-[#1D63ED] transition-colors text-[13.5px]">
+                              {team.teamName}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-mono font-bold">
+                              {team.teamCode}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-500 line-clamp-1 mt-0.5">
+                            {team.projectTitle}
+                          </div>
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <div className="font-semibold text-slate-800">
+                            {leader?.fullName || 'Not resolved'}
+                          </div>
+                          <div className="text-xs text-slate-500 mt-0.5">
+                            {roster.length} member{roster.length === 1 ? '' : 's'}
+                            {leader?.semester ? ` • Sem ${leader.semester}` : ''}
+                            {leader?.usn ? ` • ${leader.usn}` : ''}
+                          </div>
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {team.theme && (
+                              <span className="px-2.5 py-0.5 rounded-md bg-[#EFF6FF] text-[#1D63ED] border border-[#BFDBFE] text-[11px] font-semibold">
+                                {team.theme}
+                              </span>
+                            )}
+                            {team.branch && (
+                              <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold">
+                                {team.branch}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
+                            <span className="text-slate-600">
+                              P1: <strong className="text-slate-800">{p1 !== null ? `${p1}/40` : '—'}</strong>
+                            </span>
+                            <span className="text-slate-300">•</span>
+                            <span className="text-slate-600">
+                              P2: <strong className="text-slate-800">{p2 !== null ? `${p2}/60` : '—'}</strong>
+                            </span>
+                            <span className="text-slate-300">•</span>
+                            <span className="text-slate-600">
+                              P3: <strong className="text-slate-800">{p3 !== null ? `${p3}/100` : '—'}</strong>
+                            </span>
+                          </div>
+                          <div className="mt-1">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold font-mono tabular-nums border ${
+                                hasAnyMarks
+                                  ? 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]'
+                                  : 'bg-slate-100 text-slate-500 border-slate-200'
+                              }`}
+                            >
+                              {hasAnyMarks ? `Total: ${total}/200` : 'Not graded yet'}
+                            </span>
+                          </div>
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#EFF6FF] text-[#1D63ED] border border-[#BFDBFE] text-xs font-semibold font-mono tabular-nums">
+                            {team.currentProgressPct || 0}%
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 px-5 whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/mentor/team-info?teamId=${team.id}`)}
+                            className="h-8 px-3.5 rounded-lg border border-[#D6E4EE] bg-white group-hover:bg-[#1D63ED] group-hover:text-white group-hover:border-[#1D63ED] text-[#0A2540] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shadow-2xs"
+                          >
+                            <span>Open Workspace →</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
-
-        {sortedTeams.length === 0 ? (
-          <div className="p-12 text-center space-y-2">
-            <Users className="w-8 h-8 text-slate-400 mx-auto" />
-            <p className="text-sm font-semibold text-[#0A2540]">No assigned teams match your filter</p>
-            <p className="text-xs text-slate-500">Try adjusting your search query or track filter.</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50/90 border-b border-[#D6E4EE] text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-5">Team &amp; Project</th>
-                  <th className="py-3 px-4">Team Leader &amp; Cohort</th>
-                  <th className="py-3 px-4">Track &amp; Branch</th>
-                  <th className="py-3 px-4">Academic Marks</th>
-                  <th className="py-3 px-4">Submissions</th>
-                  <th className="py-3 px-5 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E6EEF5] text-[13px]">
-                {sortedTeams.map((team) => {
-                  const scoreP1 = Math.round(35 + ((team.id * 3) % 5));
-                  const scoreP2 = Math.round(82 + ((team.id * 4) % 15));
-                  const total = scoreP1 + scoreP2;
-
-                  return (
-                    <tr
-                      key={team.id}
-                      onClick={() => navigate(`/mentor/team-info?teamId=${team.id}`)}
-                      className="hover:bg-slate-50/80 cursor-pointer transition-colors group"
-                    >
-                      {/* 1. Team & Project */}
-                      <td className="py-3.5 px-5">
-                        <div className="font-bold text-[#0A2540] group-hover:text-[#1D63ED] transition-colors text-[13.5px]">
-                          {team.teamName}
-                        </div>
-                        <div className="text-xs text-slate-500 line-clamp-1 mt-0.5">
-                          {team.projectTitle}
-                        </div>
-                      </td>
-
-                      {/* 2. Team Leader & Cohort */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="font-semibold text-slate-800">
-                          {team.leaderId === 'lead-1' ? 'Jairaj S' : 'Student Lead'}
-                        </div>
-                        <div className="text-xs text-slate-500 mt-0.5">4 members • Sem 3</div>
-                      </td>
-
-                      {/* 3. Track & Branch */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="px-2.5 py-0.5 rounded-md bg-[#EFF6FF] text-[#1D63ED] border border-[#BFDBFE] text-[11px] font-semibold">
-                            {team.theme || 'Artificial Intelligence'}
-                          </span>
-                          <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold">
-                            {team.branch || 'CSE'}
-                          </span>
-                        </div>
-                      </td>
-
-                      {/* 4. Academic Marks */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
-                          <span className="text-slate-600">P1: <strong className="text-slate-800">{scoreP1}/40</strong></span>
-                          <span className="text-slate-300">•</span>
-                          <span className="text-slate-600">P2: <strong className="text-slate-800">{scoreP2}/100</strong></span>
-                          <span className="text-slate-300">•</span>
-                          <span className="text-[#B45309] font-semibold">P3: Pending</span>
-                        </div>
-                        <div className="mt-1">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0] text-[11.5px] font-bold font-mono tabular-nums">
-                            Total: {total}/200
-                          </span>
-                        </div>
-                      </td>
-
-                      {/* 5. Submissions */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0] text-xs font-semibold font-mono tabular-nums">
-                          <span>Active</span>
-                        </span>
-                      </td>
-
-                      {/* 6. Action */}
-                      <td className="py-3.5 px-5 whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          onClick={() => navigate(`/mentor/team-info?teamId=${team.id}`)}
-                          className="h-8 px-3.5 rounded-lg border border-[#D6E4EE] bg-white group-hover:bg-[#1D63ED] group-hover:text-white group-hover:border-[#1D63ED] text-[#0A2540] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shadow-2xs"
-                        >
-                          <span>Open Workspace →</span>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
       )}
 
       {/* Broadcast Modal */}
       {isBroadcastOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A2540]/40 backdrop-blur-[2px]">
-          <div className="surface-card rounded-xl max-w-lg w-full overflow-hidden shadow-modal animate-in fade-in zoom-in-95 duration-100">
+          <div className="surface-card rounded-xl max-w-lg w-full overflow-hidden shadow-modal">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-[#0A2540]">Broadcast Announcement to All Teams</h3>
-                <p className="text-xs text-slate-500 mt-0.5">Send official notice to all {teams.length} assigned teams</p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Sending to {teams.length} assigned team{teams.length === 1 ? '' : 's'}
+                  {recipientCount !== null ? ` (${recipientCount} students)` : ''}
+                </p>
               </div>
               <button type="button" onClick={() => setIsBroadcastOpen(false)} aria-label="Close" className="text-slate-400 hover:text-slate-600">
                 <X className="w-4 h-4" />
@@ -644,6 +915,18 @@ export const MentorDashboard: React.FC = () => {
           onClose={() => setIsExtractMarksOpen(false)}
         />
       )}
+
+      {/* Assigned Teams Quick Search & Switch Dialog */}
+      <AssignedTeamsDialog
+        isOpen={isAssignedTeamsOpen}
+        onClose={() => setIsAssignedTeamsOpen(false)}
+        teams={teams}
+        rostersByTeam={rostersByTeam}
+        onSelectTeam={(tid) => navigate(`/mentor/team-info?teamId=${tid}`)}
+      />
+
+      {/* Floating Mentor AI Assistant Mascot Launcher */}
+      <MentorAiFloatingMascot />
     </div>
   );
 };

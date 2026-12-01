@@ -14,10 +14,12 @@ import {
   LogOut,
   FileText,
   Clock,
+  Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
+import { isMentorAiFeatureEnabled } from '../../services/mentor-ai.service';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -124,6 +126,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
               <SidebarNavItem to="/mentor/ledger" label="Official Ledger" icon={Layers} onClose={onClose} />
               <SidebarNavItem to="/mentor/triage" label="Meeting Requests" icon={Clock} onClose={onClose} />
               <SidebarNavItem to="/mentor/add-team" label="Browse & Add Teams" icon={UserPlus} onClose={onClose} />
+              {isMentor && isMentorAiFeatureEnabled() && (
+                <SidebarNavItem to="/mentor/ai-assistant" label="AI CommandBot" icon={Sparkles} onClose={onClose} />
+              )}
             </div>
           )}
 
@@ -160,7 +165,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                   <SidebarNavItem to="/lead/review" label="Review Submissions" icon={FileText} onClose={onClose} accent="lead" />
                   <SidebarNavItem to="/lead/progress" label="Progress Tracking" icon={TrendingUp} onClose={onClose} accent="lead" />
                   <SidebarNavItem to="/lead/join-requests" label="Join Requests" icon={Inbox} onClose={onClose} accent="lead" />
-                  <SidebarNavItem to="/team-formation/browse-students" label="Invite Candidates" icon={UserPlus} onClose={onClose} accent="lead" />
+                  <SidebarNavItem to="/team-formation/browse-students?isRecruitingMode=true" label="Invite Candidates" icon={UserPlus} onClose={onClose} accent="lead" />
                   <SidebarNavItem to="/lead/browse-mentors" label="Find Mentor" icon={Award} onClose={onClose} accent="lead" />
                 </div>
               )}

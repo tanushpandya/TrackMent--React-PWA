@@ -26,6 +26,16 @@ export class FeedbackService {
       .single();
 
     if (error) throw error;
+
+    if (params.sendEmailNotification !== false) {
+      this.sendFeedbackEmailToMentees({
+        teamId: params.teamId,
+        mentorId: params.mentorId,
+        feedbackType: params.feedbackType,
+        content: cleanContent,
+      }).catch(() => {});
+    }
+
     return this.mapFeedback(data);
   }
 
@@ -96,8 +106,10 @@ export class FeedbackService {
     teamId: number;
     mentorId: string;
     entries: { feedbackType: FeedbackType; content?: string | null }[];
+    sendEmailNotification?: boolean;
   }): Promise<void> {
     if (params.entries.length === 0) return;
+    fastCache.invalidate('feedback_');
     const rows = params.entries.map((e) => ({
       team_id: params.teamId,
       mentor_id: params.mentorId,
@@ -107,6 +119,120 @@ export class FeedbackService {
 
     const { error } = await supabase.from('feedback').insert(rows);
     if (error) throw error;
+
+    if (params.sendEmailNotification !== false) {
+      await Promise.allSettled(
+        rows.map((row) =>
+          this.sendFeedbackEmailToMentees({
+            teamId: params.teamId,
+            mentorId: params.mentorId,
+            feedbackType: row.feedback_type,
+            content: row.content,
+          })
+        )
+      );
+    }
+  }
+
+  static async fetchTeamMenteeEmails(teamId: number): Promise<string[]> {
+    const emails = new Set<string>();
+    try {
+      const { data: roster } = await supabase.rpc('inspect_team_roster', { p_team_id: teamId });
+      if (Array.isArray(roster)) {
+        for (const r of roster as any[]) {
+          const email = typeof r?.email === 'string' ? r.email.trim().toLowerCase() : '';
+          if (email) emails.add(email);
+        }
+      }
+    } catch (_) {}
+
+    if (emails.size === 0) {
+      try {
+        const userIds = new Set<string>();
+        const [{ data: tmRows }, { data: teamRow }] = await Promise.all([
+          supabase.from('team_members').select('user_id').eq('team_id', teamId),
+          supabase.from('teams').select('leader_id').eq('id', teamId).maybeSingle(),
+        ]);
+        for (const r of tmRows || []) {
+          if (r.user_id) userIds.add(String(r.user_id));
+        }
+        if (teamRow?.leader_id) userIds.add(String(teamRow.leader_id));
+        if (userIds.size > 0) {
+          const { data: profRows } = await supabase
+            .from('profiles')
+            .select('email')
+            .in('id', Array.from(userIds));
+          for (const p of profRows || []) {
+            const email = typeof p?.email === 'string' ? p.email.trim().toLowerCase() : '';
+            if (email) emails.add(email);
+          }
+        }
+      } catch (_) {}
+    }
+
+    return Array.from(emails);
+  }
+
+  static async fetchAllMenteesEmailsForTeams(teamIds: number[]): Promise<string[]> {
+    if (teamIds.length === 0) return [];
+    const emails = new Set<string>();
+    const userIds = new Set<string>();
+
+    const [{ data: tmRows }, { data: teamRows }] = await Promise.all([
+      supabase.from('team_members').select('user_id').in('team_id', teamIds),
+      supabase.from('teams').select('leader_id').in('id', teamIds),
+    ]);
+    for (const r of tmRows || []) {
+      if (r.user_id) userIds.add(String(r.user_id));
+    }
+    for (const r of teamRows || []) {
+      if (r.leader_id) userIds.add(String(r.leader_id));
+    }
+    if (userIds.size > 0) {
+      const { data: profRows } = await supabase
+        .from('profiles')
+        .select('email')
+        .in('id', Array.from(userIds));
+      for (const p of profRows || []) {
+        const email = typeof p?.email === 'string' ? p.email.trim().toLowerCase() : '';
+        if (email) emails.add(email);
+      }
+    }
+    return Array.from(emails);
+  }
+
+  static async sendFeedbackEmailToMentees(params: {
+    teamId: number;
+    mentorId: string;
+    feedbackType: FeedbackType;
+    content?: string | null;
+  }): Promise<number> {
+    const recipients = await this.fetchTeamMenteeEmails(params.teamId);
+    if (recipients.length === 0) return 0;
+
+    let mentorName = 'Faculty Mentor';
+    let teamName = 'your team';
+    try {
+      const [{ data: mRow }, { data: tRow }] = await Promise.all([
+        supabase.from('profiles').select('full_name').eq('id', params.mentorId).maybeSingle(),
+        supabase.from('teams').select('team_name').eq('id', params.teamId).maybeSingle(),
+      ]);
+      if (mRow?.full_name) mentorName = mRow.full_name.trim();
+      if (tRow?.team_name) teamName = tRow.team_name.trim();
+    } catch (_) {}
+
+    await supabase.functions.invoke('send-team-notification', {
+      body: {
+        teamId: params.teamId,
+        recipients,
+        template: 'MENTOR_FEEDBACK',
+        feedbackType: params.feedbackType,
+        mentorName,
+        teamName,
+        message: params.content || '',
+      },
+    });
+    return recipients.length;
   }
 
   static async fetchForTeam(teamId: number): Promise<FeedbackModel[]> {
@@ -148,7 +274,7 @@ export class FeedbackService {
   }): Promise<number> {
     if (params.teamIds.length === 0) return 0;
     const categoryTag = params.category ? `[${params.category.toUpperCase()}] ` : '';
-    const formattedContent = `${categoryTag}${params.subject.trim()}\n\n${params.message.trim()}`;
+    const formattedContent = `Broadcast Notice: ${categoryTag}${params.subject.trim()}\n\n${params.message.trim()}`;
 
     // QA-003 Fix: Use 'COMMENT' to satisfy SQL check constraint IN ('COMMENT', 'THUMBS_UP', 'MEET_ME')
     const rows = params.teamIds.map((teamId) => ({
@@ -166,17 +292,106 @@ export class FeedbackService {
     if (error) throw error;
     fastCache.invalidate('feedback_');
 
+    let emailedCount = 0;
     try {
-      await supabase.functions.invoke('send-team-notification', {
-        body: {
-          teamIds: params.teamIds,
-          subject: `[TrackMent Broadcast] ${params.subject}`,
-          message: params.message,
-        },
-      });
+      const [recipients, { data: mentorProf }] = await Promise.all([
+        this.fetchAllMenteesEmailsForTeams(params.teamIds),
+        supabase.from('profiles').select('full_name, email, department').eq('id', params.mentorId).maybeSingle(),
+      ]);
+
+      const mentorName = (mentorProf?.full_name as string | undefined) || 'Faculty Mentor';
+      const mentorEmail = (mentorProf?.email as string | undefined) || '';
+      const department = (mentorProf?.department as string | undefined) || '';
+
+      for (let i = 0; i < recipients.length; i += 45) {
+        const chunk = recipients.slice(i, i + 45);
+        await supabase.functions.invoke('send-team-notification', {
+          body: {
+            teamIds: params.teamIds,
+            recipients: chunk,
+            template: 'FACULTY_BROADCAST',
+            mentorName,
+            mentorEmail,
+            department,
+            subject: params.subject.trim(),
+            message: params.message.trim(),
+          },
+        });
+      }
+      emailedCount = recipients.length;
     } catch (_) {}
 
-    return inserted?.length || rows.length;
+    return emailedCount || inserted?.length || rows.length;
+  }
+
+  /**
+   * Broadcasts an immediate summons acknowledgement over the RLS-protected private
+   * Realtime channel `meeting_ack_team_<teamId>` (`realtime.messages` policy)
+   * and emails all team members via `SUMMONS_ACKNOWLEDGED`.
+   */
+  static async broadcastMeetMeAck(params: {
+    teamId: number;
+    acknowledgedBy: string;
+    mentorName?: string;
+    summonsText?: string;
+    issuedAt?: string;
+  }): Promise<number> {
+    const channel = supabase.channel(`meeting_ack_team_${params.teamId}`, {
+      config: { private: true },
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Realtime channel timeout')), 4000);
+        channel.subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            clearTimeout(timer);
+            resolve();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            clearTimeout(timer);
+            reject(new Error(`Realtime channel error: ${status}`));
+          }
+        });
+      });
+
+      await channel.send({
+        type: 'broadcast',
+        event: 'meeting_ack',
+        payload: {
+          acknowledged_by: params.acknowledgedBy,
+          mentor_name: params.mentorName || 'your mentor',
+          summons_text: params.summonsText || '',
+          issued_at: params.issuedAt || new Date().toISOString(),
+        },
+      });
+    } finally {
+      await supabase.removeChannel(channel);
+    }
+
+    try {
+      const [recipients, { data: teamRow }] = await Promise.all([
+        this.fetchTeamMenteeEmails(params.teamId),
+        supabase.from('teams').select('team_name').eq('id', params.teamId).maybeSingle(),
+      ]);
+      if (recipients.length === 0) return 0;
+      const issued = params.issuedAt ? new Date(params.issuedAt) : new Date();
+      const issuedText = `${issued.getDate()}/${issued.getMonth() + 1}/${issued.getFullYear()} ${String(issued.getHours()).padStart(2, '0')}:${String(issued.getMinutes()).padStart(2, '0')}`;
+
+      await supabase.functions.invoke('send-team-notification', {
+        body: {
+          teamId: params.teamId,
+          recipients,
+          template: 'SUMMONS_ACKNOWLEDGED',
+          acknowledgedByName: params.acknowledgedBy,
+          mentorName: params.mentorName || 'Faculty Mentor',
+          teamName: teamRow?.team_name?.trim() || 'your team',
+          summonsText: params.summonsText || '',
+          issuedText,
+        },
+      });
+      return recipients.length;
+    } catch {
+      return -1;
+    }
   }
 
   private static mapFeedback(raw: any): FeedbackModel {

@@ -93,13 +93,22 @@ export const TermsScreen: React.FC = () => {
             <span className="text-sm font-extrabold text-[#0A2540]">Terms &amp; Privacy</span>
           </div>
 
-          <Link
-            to="/manual"
-            className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0A2540] inline-flex items-center gap-1.5"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-[#1D63ED]" />
-            <span>User Manual</span>
-          </Link>
+          <div className="flex items-center gap-2">
+            <Link
+              to="/privacy"
+              className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0A2540] inline-flex items-center gap-1.5"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[#1D63ED]" />
+              <span>Privacy</span>
+            </Link>
+            <Link
+              to="/manual"
+              className="h-8 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0A2540] inline-flex items-center gap-1.5"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[#1D63ED]" />
+              <span>User Manual</span>
+            </Link>
+          </div>
         </div>
       </header>
 
@@ -211,11 +220,34 @@ export const TermsScreen: React.FC = () => {
           <div className="surface-card rounded-xl p-5 space-y-2">
             <div className="flex items-center gap-2 text-[#0A2540] font-bold text-sm">
               <ShieldCheck className="w-4 h-4 text-[#1D63ED]" />
-              <span>4. Security &amp; Data Protection</span>
+              <span>4. Reporting Content &amp; AI-Assisted Mentorship</span>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              TrackMent enforces Supabase Row-Level Security (RLS) and in-app Blob PDF rendering to
-              prevent unauthorized access or credential leakage.
+              Any student or faculty member can report a deliverable, link, or report for copyright,
+              plagiarism, privacy/PII, or abuse. TrackMent AI assists mentors in summarizing progress
+              and drafting actions; mentors review and approve every write action.
+            </p>
+          </div>
+
+          <div className="surface-card rounded-xl p-5 space-y-2 md:col-span-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-[#0A2540] font-bold text-sm">
+                <ShieldCheck className="w-4 h-4 text-[#1D63ED]" />
+                <span>5. Account Termination &amp; Data Rights</span>
+              </div>
+              <div className="flex items-center gap-3 text-xs font-semibold">
+                <Link to="/privacy" className="text-[#1D63ED] hover:underline">
+                  Read Full Privacy Policy →
+                </Link>
+                <Link to="/delete-account" className="text-[#BE123C] hover:underline">
+                  Account Deletion Portal →
+                </Link>
+              </div>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              You may export your personal data archive (JSON) or delete your TrackMent account at any
+              time from Profile Settings. Misuse, unauthorized access attempts, or academic dishonesty
+              may result in suspension under RVCE regulations.
             </p>
           </div>
         </section>
