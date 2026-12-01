@@ -5,6 +5,17 @@ import { App } from './app/App';
 import './styles/tokens.css';
 import './styles/global.css';
 
+// Recover automatically from stale chunk hashes after a new Vercel/PWA deployment
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  const key = 'trackment_chunk_reload_ts';
+  const last = Number(sessionStorage.getItem(key) || '0');
+  if (Date.now() - last > 15_000) {
+    sessionStorage.setItem(key, String(Date.now()));
+    window.location.reload();
+  }
+});
+
 // Register PWA service worker smoothly without jarring page reloads
 registerSW({
   immediate: true,
