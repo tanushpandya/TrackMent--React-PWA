@@ -39,8 +39,8 @@ class FastCacheManager {
     const startGen = this.keyGenerations.get(key) || 0;
 
     // 4. Execute fetcher and register in-flight promise
-    let promise!: Promise<T>;
-    promise = (async () => {
+    const holder: { promise?: Promise<T> } = {};
+    const promise: Promise<T> = (async () => {
       try {
         const result = await fetcher();
         // Guard: only cache if key was NOT invalidated while fetch was in flight
@@ -49,18 +49,19 @@ class FastCacheManager {
           result !== null &&
           result !== undefined &&
           currentGen === startGen &&
-          this.inFlight.get(key) === promise
+          this.inFlight.get(key) === holder.promise
         ) {
           this.set(key, result, ttlMs);
         }
         return result;
       } finally {
-        if (this.inFlight.get(key) === promise) {
+        if (this.inFlight.get(key) === holder.promise) {
           this.inFlight.delete(key);
         }
       }
     })();
 
+    holder.promise = promise;
     this.inFlight.set(key, promise);
     return promise;
   }

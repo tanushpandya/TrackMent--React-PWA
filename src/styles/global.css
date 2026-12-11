@@ -23,14 +23,21 @@
     min-height: 100vh;
     overflow-x: hidden;
     font-family: var(--font-sans);
-    color: #0A2540;
-    background-color: #D4ECF5;
+    color: var(--text-primary);
+    background-color: var(--canvas-bg);
     background-image:
-      radial-gradient(rgba(15, 45, 75, 0.12) 1.2px, transparent 1.2px),
-      linear-gradient(180deg, #B5DAE8 0%, #D4ECF5 38%, #E6F3F9 74%, #CBE5F0 100%);
+      radial-gradient(rgba(16, 47, 72, 0.08) 1.1px, transparent 1.1px),
+      var(--bg-gradient);
     background-size: 20px 20px, 100% 100%;
     background-attachment: fixed;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  :root[data-theme='dark'] body,
+  :root[data-theme='dark'] .trackment-canvas {
+    background-image:
+      radial-gradient(rgba(148, 194, 232, 0.07) 1.1px, transparent 1.1px),
+      var(--bg-gradient);
   }
 
   button {
@@ -328,20 +335,20 @@
   background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border-color: #D6E4EE;
+  border-color: var(--border-card);
 }
 
-/* Elevated Pure White Surface Card */
+/* Elevated Surface Card */
 .surface-card {
-  background: #FFFFFF;
-  border: 1px solid #D6E4EE;
-  box-shadow: 0 2px 8px rgba(15, 35, 60, 0.04);
-  border-radius: 12px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-card);
+  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-card);
 }
 
 /* Brand Emblem Gradient */
 .brand-mark {
-  background: linear-gradient(145deg, #0A2540 0%, #1D63ED 100%);
+  background: linear-gradient(145deg, #102F48 0%, #0B4D88 100%);
 }
 
 /* Floating & Pulsing Animations for Companion Mood Orb */
@@ -350,8 +357,8 @@
   50% { transform: translateY(-3.5px) scale(1.015); }
 }
 @keyframes orbPulseGlow {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(29, 95, 214, 0.25); }
-  50% { box-shadow: 0 0 0 10px rgba(29, 95, 214, 0); }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(11, 77, 136, 0.25); }
+  50% { box-shadow: 0 0 0 10px rgba(11, 77, 136, 0); }
 }
 .orb-float {
   animation: orbFloat 3.2s ease-in-out infinite;
@@ -362,7 +369,7 @@
 
 /* Accessible keyboard focus rings across all interactive elements */
 :is(a, button, input, select, textarea, [tabindex]):focus-visible {
-  outline: 2px solid #1D63ED;
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -371,6 +378,39 @@
   :is(button, a.btn, input, select) {
     min-height: 44px;
   }
+}
+
+/* Dark theme overrides for legacy surfaces and utility colors */
+:root[data-theme='dark'] .frosted-chrome {
+  background: rgba(15, 28, 44, 0.92);
+  border-color: var(--border-card);
+}
+
+:root[data-theme='dark'] .card,
+:root[data-theme='dark'] .surface-card {
+  background: var(--surface-card);
+  border-color: var(--border-card);
+  color: var(--text-primary);
+}
+
+:root[data-theme='dark'] .btn {
+  background: var(--surface-tint);
+  border-color: var(--border-card);
+  color: var(--text-primary);
+}
+
+:root[data-theme='dark'] .btn-primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #FFFFFF;
+}
+
+:root[data-theme='dark'] .form-input,
+:root[data-theme='dark'] .form-select,
+:root[data-theme='dark'] .form-textarea {
+  background: var(--surface-tint);
+  border-color: var(--border-card);
+  color: var(--text-primary);
 }
 
 /* Respect user reduced-motion preferences */

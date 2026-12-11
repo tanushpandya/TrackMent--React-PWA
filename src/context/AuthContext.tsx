@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState, useCallback, use
 import { User } from '@supabase/supabase-js';
 import { supabase } from '../services/supabase';
 import { AuthService } from '../services/auth.service';
+import { PushNotificationsService } from '../services/pushNotifications.service';
 import { fastCache } from '../utils/cache';
 import { ProfileModel, Role } from '../types';
 
@@ -11,6 +12,7 @@ interface AuthContextType {
   status: AuthStatus;
   user: User | null;
   profile: ProfileModel | null;
+  isAdmin: boolean;
   isMentor: boolean;
   isLead: boolean;
   isStudent: boolean;
@@ -58,7 +60,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // Check if user has an existing profile in the database
     try {
-      const prof = await AuthService.loadProfile(currentUser.id);
+      const prof = await AuthService.loadProfile(currentUser.id, currentUser);
       if (prof) {
         setProfile(prof);
         setStatus('ready');
@@ -127,7 +129,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshProfile = useCallback(async () => {
     if (!user) return;
     try {
-      const prof = await AuthService.loadProfile(user.id);
+      const prof = await AuthService.loadProfile(user.id, user);
       setProfile(prof);
       setStatus(prof ? 'ready' : 'newUser');
     } catch (e) {
@@ -143,6 +145,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [resolveSession]);
 
   const signOut = useCallback(async () => {
+    await PushNotificationsService.unsubscribeWebPush();
     fastCache.clearAll();
     await AuthService.signOut();
     setUser(null);
@@ -150,7 +153,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setStatus('guest');
   }, []);
 
-  const role = profile?.role || null;
+  const isAppMetaAdmin = String(user?.app_metadata?.role || '').toUpperCase() === 'ADMIN';
+  const role: Role | null = isAppMetaAdmin ? 'ADMIN' : profile?.role || null;
+  const isAdmin = role === 'ADMIN';
   const isMentor = role === 'MENTOR';
   const isLead = role === 'TEAM_LEAD';
   const isStudent = role === 'STUDENT';
@@ -160,6 +165,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       status,
       user,
       profile,
+      isAdmin,
       isMentor,
       isLead,
       isStudent,
@@ -174,6 +180,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       status,
       user,
       profile,
+      isAdmin,
       isMentor,
       isLead,
       isStudent,

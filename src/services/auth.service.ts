@@ -60,7 +60,7 @@ export class AuthService {
     if (error) throw error;
     if (!data.user) throw new Error('Authentication failed.');
 
-    const profile = await this.loadProfile(data.user.id);
+    const profile = await this.loadProfile(data.user.id, data.user);
     return { user: data.user, profile };
   }
 
@@ -82,9 +82,9 @@ export class AuthService {
     if (error) throw error;
   }
 
-  static async loadProfile(userId: string): Promise<ProfileModel | null> {
+  static async loadProfile(userId: string, authUser?: { email?: string | null; app_metadata?: Record<string, unknown>; user_metadata?: Record<string, unknown> } | null): Promise<ProfileModel | null> {
     return fastCache.dedupe(`profile_${userId}`, async () => {
-      let { data, error } = await supabase
+      const { data: initialData, error } = await supabase
         .from('profiles')
         .select('*')
         .eq('id', userId)
@@ -101,6 +101,7 @@ export class AuthService {
         throw error;
       }
 
+      let data = initialData;
       if (!data) {
         try {
           const user = (await supabase.auth.getUser()).data.user;
@@ -120,19 +121,45 @@ export class AuthService {
         }
       }
 
-      if (!data) return null;
+      const resolvedUser = authUser ?? (await supabase.auth.getUser()).data.user;
+      const isAppMetaAdmin = String(resolvedUser?.app_metadata?.role || '').toUpperCase() === 'ADMIN';
+
+      if (!data) {
+        if (isAppMetaAdmin && resolvedUser) {
+          const fallbackAdmin: ProfileModel = {
+            id: userId,
+            email: resolvedUser.email || '',
+            fullName:
+              (resolvedUser.user_metadata?.full_name as string) ||
+              (resolvedUser.user_metadata?.name as string) ||
+              resolvedUser.email?.split('@')[0] ||
+              'College Admin',
+            role: 'ADMIN',
+            skills: [],
+            interests: [],
+            privacyAccepted: true,
+            ageOrGuardianVerified: true,
+          };
+          return fallbackAdmin;
+        }
+        return null;
+      }
+
+      const rawRole = String(data.role || '').toUpperCase();
+      const role: Role = isAppMetaAdmin || rawRole === 'ADMIN' ? 'ADMIN' : (rawRole as Role);
 
       const mapped: ProfileModel = {
         id: data.id,
         email: data.email || '',
         fullName: data.full_name || '',
-        role: data.role as Role,
+        role,
         usn: data.usn,
         branch: data.branch,
         section: data.section,
         semester: data.semester,
         department: data.department,
         facultyCode: data.faculty_code,
+        isUsnLocked: Boolean(data.usn && String(data.usn).trim().length > 0),
         skills: data.skills || [],
         interests: data.interests || [],
         privacyAccepted: Boolean(data.privacy_accepted_at || data.privacy_accepted),
@@ -455,7 +482,7 @@ export class AuthService {
 
   static async isPasswordChangeAuthorized(expectedUserId?: string): Promise<boolean> {
     if (typeof window === 'undefined') return false;
-    let raw: string | null = null;
+    let raw: string | null;
     try {
       raw = sessionStorage.getItem(this.PASSWORD_STEPUP_KEY);
     } catch (_) {

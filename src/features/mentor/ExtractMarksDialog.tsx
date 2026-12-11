@@ -1,31 +1,42 @@
-import React, { useEffect, useState, useMemo } from 'react';
-import { Search, X, FileSpreadsheet, Download, Loader2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Search,
+  X,
+  FileSpreadsheet,
+  Download,
+  Loader2,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { TeamService } from '../../services/team.service';
-import { TeamModel, ProfileModel, TeamEvaluation } from '../../types';
+import { EvaluationConfigService } from '../../services/evaluationConfig.service';
+import { pickBestMatch } from '../../types/evaluationConfig';
+import { TeamModel } from '../../types';
 import { Modal } from '../../components/common/Modal';
-import { sanitizeSpreadsheetText, sanitizeCsvCell } from '../../utils/spreadsheet';
+import { sanitizeSpreadsheetText } from '../../utils/spreadsheet';
+import {
+  CompiledTeamMarksGroup,
+  buildMarksCsvString,
+  buildMarksExportMatrix,
+  compileTeamMarksGroup,
+  formatMarkValue,
+  formatTotalWithMax,
+} from '../../utils/extractMarksHelper';
+
+export function resolveFallbackPhaseMax(
+  phaseNumber: number,
+  phase1Max?: number,
+  phase2Max?: number,
+  phase3Max?: number
+): number {
+  if (phaseNumber === 1) return phase1Max || 40;
+  if (phaseNumber === 2) return phase2Max || 60;
+  return phase3Max || 100;
+}
 
 export interface ExtractMarksDialogProps {
   isOpen: boolean;
   onClose: () => void;
   teams: TeamModel[];
-}
-
-interface StudentMarkRow {
-  teamCode: string;
-  teamName: string;
-  teamId: number;
-  studentId: string;
-  studentName: string;
-  usn: string;
-  email: string;
-  isLead: boolean;
-  phase1: number | null;
-  phase1Max: number | null;
-  phase2: number | null;
-  phase2Max: number | null;
-  phase3: number | null;
-  phase3Max: number | null;
 }
 
 export const ExtractMarksDialog: React.FC<ExtractMarksDialogProps> = ({
@@ -34,8 +45,9 @@ export const ExtractMarksDialog: React.FC<ExtractMarksDialogProps> = ({
   teams,
 }) => {
   const [loading, setLoading] = useState(true);
-  const [rows, setRows] = useState<StudentMarkRow[]>([]);
+  const [groups, setGroups] = useState<CompiledTeamMarksGroup[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [includeRubrics, setIncludeRubrics] = useState(true);
 
   useEffect(() => {
     if (!isOpen || teams.length === 0) return;
@@ -44,98 +56,29 @@ export const ExtractMarksDialog: React.FC<ExtractMarksDialogProps> = ({
     async function loadData() {
       try {
         setLoading(true);
-        const compiledRows: StudentMarkRow[] = [];
-
-        await Promise.all(
+        const allConfigs = await EvaluationConfigService.fetchAllConfigs();
+        const compiledGroups: CompiledTeamMarksGroup[] = await Promise.all(
           teams.map(async (team) => {
             const [roster, evals] = await Promise.all([
               TeamService.fetchRoster(team.id),
               TeamService.fetchTeamEvaluations(team.id),
             ]);
-
-            const realEvals = evals.filter((e) => {
-              const p = (e.phaseName || '').toLowerCase().trim();
-              return (
-                p &&
-                !p.startsWith('__') &&
-                !p.includes('visibility') &&
-                !p.includes('dummy') &&
-                !p.includes('mock') &&
-                !p.includes('test') &&
-                !p.includes('demo')
-              );
+            const resolved = pickBestMatch(allConfigs, {
+              branch: team.branch,
+              semester: team.semester,
+              projectCategory: team.projectCategory,
             });
-
-            // Pre-index evaluations by phase (1, 2, 3) for O(1) member score lookup
-            const phaseEvals = new Map<
-              number,
-              { generic: typeof realEvals[0] | null; byStudent: Map<string, typeof realEvals[0]> }
-            >();
-            [1, 2, 3].forEach((p) => phaseEvals.set(p, { generic: null, byStudent: new Map() }));
-
-            for (let i = 0; i < realEvals.length; i++) {
-              const e = realEvals[i];
-              const pName = (e.phaseName || '').toLowerCase();
-              let phaseNum = 0;
-              if (pName.includes('1')) phaseNum = 1;
-              else if (pName.includes('2')) phaseNum = 2;
-              else if (pName.includes('3')) phaseNum = 3;
-
-              if (phaseNum > 0) {
-                const entry = phaseEvals.get(phaseNum)!;
-                if (!entry.generic) entry.generic = e;
-                if (e.memberMarks) {
-                  for (const mId of Object.keys(e.memberMarks)) {
-                    if (!entry.byStudent.has(mId)) {
-                      entry.byStudent.set(mId, e);
-                    }
-                  }
-                }
-              }
-            }
-
-            const getPhaseData = (phaseNum: number, memberId: string) => {
-              const entry = phaseEvals.get(phaseNum);
-              if (!entry) return { score: null, max: null };
-              const targetEval = entry.byStudent.get(memberId) || entry.generic;
-              if (!targetEval) return { score: null, max: null };
-
-              const score =
-                targetEval.memberMarks && targetEval.memberMarks[memberId] !== undefined
-                  ? targetEval.memberMarks[memberId]
-                  : targetEval.totalMarks;
-              return { score, max: targetEval.maxMarks };
-            };
-
-            for (const member of roster) {
-              const isLead = member.id === team.leaderId;
-
-              const p1Data = getPhaseData(1, member.id);
-              const p2Data = getPhaseData(2, member.id);
-              const p3Data = getPhaseData(3, member.id);
-
-              compiledRows.push({
-                teamCode: team.teamCode,
-                teamName: team.teamName,
-                teamId: team.id,
-                studentId: member.id,
-                studentName: member.fullName || 'Student',
-                usn: member.usn || '',
-                email: member.email || '',
-                isLead,
-                phase1: p1Data.score,
-                phase1Max: p1Data.max,
-                phase2: p2Data.score,
-                phase2Max: p2Data.max,
-                phase3: p3Data.score,
-                phase3Max: p3Data.max,
-              });
-            }
+            return compileTeamMarksGroup({
+              team,
+              roster,
+              evaluations: evals,
+              config: resolved,
+            });
           })
         );
 
         if (isMounted) {
-          setRows(compiledRows);
+          setGroups(compiledGroups);
         }
       } catch (err) {
         console.error('Error compiling marks:', err);
@@ -150,86 +93,56 @@ export const ExtractMarksDialog: React.FC<ExtractMarksDialogProps> = ({
     };
   }, [isOpen, teams]);
 
-  const filteredRows = useMemo(() => {
-    if (!searchQuery.trim()) return rows;
+  const totalStudentsCount = useMemo(
+    () => groups.reduce((acc, g) => acc + g.rows.length, 0),
+    [groups]
+  );
+
+  const filteredGroups = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    return rows.filter(
-      (r) =>
-        r.studentName.toLowerCase().includes(q) ||
-        r.usn.toLowerCase().includes(q) ||
-        r.teamCode.toLowerCase().includes(q) ||
-        r.teamName.toLowerCase().includes(q) ||
-        r.email.toLowerCase().includes(q)
-    );
-  }, [rows, searchQuery]);
+    if (!q) return groups;
+    return groups
+      .map((g) => ({
+        ...g,
+        rows: g.rows.filter(
+          (r) =>
+            r.studentName.toLowerCase().includes(q) ||
+            r.usn.toLowerCase().includes(q) ||
+            r.teamCode.toLowerCase().includes(q) ||
+            r.teamName.toLowerCase().includes(q) ||
+            r.email.toLowerCase().includes(q)
+        ),
+      }))
+      .filter((g) => g.rows.length > 0);
+  }, [groups, searchQuery]);
 
   const handleDownloadExcel = async () => {
-    if (rows.length === 0) return;
-
+    if (totalStudentsCount === 0) return;
     const XLSX = await import('xlsx');
-    const data = filteredRows.map((r) => {
-      const total =
-        r.phase1 !== null || r.phase2 !== null || r.phase3 !== null
-          ? (r.phase1 || 0) + (r.phase2 || 0) + (r.phase3 || 0)
-          : null;
-
-      return {
-        'Team Code': sanitizeSpreadsheetText(r.teamCode),
-        'Team Name': sanitizeSpreadsheetText(r.teamName),
-        'Student Name': sanitizeSpreadsheetText(r.studentName),
-        USN: sanitizeSpreadsheetText(r.usn),
-        Role: sanitizeSpreadsheetText(r.isLead ? 'Team Lead' : 'Member'),
-        'Phase 1': r.phase1 !== null ? `${r.phase1}/${r.phase1Max || 40}` : '-',
-        'Phase 2': r.phase2 !== null ? `${r.phase2}/${r.phase2Max || 60}` : '-',
-        'Phase 3': r.phase3 !== null ? `${r.phase3}/${r.phase3Max || 100}` : '-',
-        'Total Marks': total !== null ? total : '-',
-        Email: sanitizeSpreadsheetText(r.email),
-      };
+    const matrix = buildMarksExportMatrix(groups, {
+      includeRubrics,
+      searchQuery,
     });
-
-    const worksheet = XLSX.utils.json_to_sheet(data);
+    const safeHeaders = matrix.headers.map((h) => sanitizeSpreadsheetText(h));
+    const safeRows = matrix.rows.map((r) =>
+      r.map((cell) => sanitizeSpreadsheetText(cell))
+    );
+    const worksheet = XLSX.utils.aoa_to_sheet([safeHeaders, ...safeRows]);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'TrackMent Marks');
-    XLSX.writeFile(workbook, `TrackMent_Academic_Marks_${new Date().toISOString().split('T')[0]}.xlsx`);
+    XLSX.writeFile(
+      workbook,
+      `TrackMent_Academic_Marks_${new Date().toISOString().split('T')[0]}.xlsx`
+    );
   };
 
   const handleDownloadCsv = () => {
-    if (rows.length === 0) return;
-
-    const headers = [
-      'Team Code',
-      'Team Name',
-      'Student Name',
-      'USN',
-      'Role',
-      'Phase 1',
-      'Phase 2',
-      'Phase 3',
-      'Total Marks',
-      'Email',
-    ].map(sanitizeCsvCell);
-
-    const csvRows = filteredRows.map((r) => {
-      const total =
-        r.phase1 !== null || r.phase2 !== null || r.phase3 !== null
-          ? (r.phase1 || 0) + (r.phase2 || 0) + (r.phase3 || 0)
-          : '';
-
-      return [
-        sanitizeCsvCell(r.teamCode),
-        sanitizeCsvCell(r.teamName),
-        sanitizeCsvCell(r.studentName),
-        sanitizeCsvCell(r.usn),
-        sanitizeCsvCell(r.isLead ? 'Team Lead' : 'Member'),
-        r.phase1 !== null ? r.phase1 : '',
-        r.phase2 !== null ? r.phase2 : '',
-        r.phase3 !== null ? r.phase3 : '',
-        total,
-        sanitizeCsvCell(r.email),
-      ].join(',');
+    if (totalStudentsCount === 0) return;
+    const matrix = buildMarksExportMatrix(groups, {
+      includeRubrics,
+      searchQuery,
     });
-
-    const csvContent = [headers.join(','), ...csvRows].join('\n');
+    const csvContent = buildMarksCsvString(matrix);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -244,251 +157,214 @@ export const ExtractMarksDialog: React.FC<ExtractMarksDialogProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="Extract Academic Marks"
-      subtitle={`Comprehensive milestone marks across ${teams.length} assigned teams (${rows.length} students)`}
-      maxWidth={900}
+      subtitle={`Scoped evaluation marks across ${teams.length} assigned team${teams.length === 1 ? '' : 's'} (${totalStudentsCount} students)`}
+      maxWidth={980}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="flex flex-col gap-4">
         {/* Controls Bar */}
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 12,
-            padding: '12px 14px',
-            background: '#F8FAFC',
-            borderRadius: 12,
-            border: '1px solid #E2E8F0',
-          }}
-        >
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
           {/* Search Input */}
-          <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 200 }}>
-            <Search
-              size={16}
-              style={{
-                position: 'absolute',
-                left: 10,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                color: '#64748B',
-              }}
-            />
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search student, USN, team..."
-              style={{
-                width: '100%',
-                padding: '8px 32px 8px 32px',
-                borderRadius: 8,
-                border: '1px solid #CBD5E1',
-                fontSize: 13,
-                outline: 'none',
-              }}
+              className="w-full h-9 pl-9 pr-8 rounded-lg border border-slate-300 bg-white text-xs text-[#0A2540] outline-none focus:border-[#0B4D88]"
             />
             {searchQuery && (
               <button
                 type="button"
+                aria-label="Clear search"
                 onClick={() => setSearchQuery('')}
-                style={{
-                  position: 'absolute',
-                  right: 8,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  color: '#94A3B8',
-                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
               >
-                <X size={14} />
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          {/* Export Buttons */}
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Rubrics ON / No Rubrics Toggle */}
             <button
               type="button"
-              disabled={loading || rows.length === 0}
-              onClick={handleDownloadExcel}
-              style={{
-                background: '#107C41',
-                color: '#FFFFFF',
-                border: 'none',
-                borderRadius: 8,
-                padding: '8px 14px',
-                fontSize: 12.5,
-                fontWeight: 700,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                cursor: loading ? 'not-allowed' : 'pointer',
-                opacity: loading ? 0.6 : 1,
-              }}
+              onClick={() => setIncludeRubrics((v) => !v)}
+              aria-pressed={includeRubrics}
+              className={`h-9 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                includeRubrics
+                  ? 'bg-[#EFF6FF] text-[#0B4D88] border-[#93C5FD]'
+                  : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+              }`}
             >
-              <FileSpreadsheet size={15} /> Download Excel (.xlsx)
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>{includeRubrics ? 'Rubrics: ON' : 'No Rubrics'}</span>
             </button>
 
             <button
               type="button"
-              disabled={loading || rows.length === 0}
-              onClick={handleDownloadCsv}
-              style={{
-                background: '#FFFFFF',
-                color: '#1E3A8A',
-                border: '1px solid #93C5FD',
-                borderRadius: 8,
-                padding: '8px 12px',
-                fontSize: 12.5,
-                fontWeight: 600,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                cursor: loading ? 'not-allowed' : 'pointer',
-                opacity: loading ? 0.6 : 1,
-              }}
+              disabled={loading || totalStudentsCount === 0}
+              onClick={handleDownloadExcel}
+              className="h-9 px-3.5 rounded-lg bg-[#107C41] hover:bg-[#0C6132] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
             >
-              <Download size={14} /> CSV
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Download Excel (.xlsx)</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={loading || totalStudentsCount === 0}
+              onClick={handleDownloadCsv}
+              className="h-9 px-3 rounded-lg bg-white hover:bg-slate-50 text-[#0B4D88] border border-[#93C5FD] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>CSV</span>
             </button>
           </div>
         </div>
 
-        {/* Table Content */}
+        {/* Grouped Preview Content */}
         {loading ? (
-          <div style={{ padding: '60px 0', textAlign: 'center', color: '#64748B' }}>
-            <Loader2 size={32} className="spin" style={{ margin: '0 auto 10px' }} />
-            <div style={{ fontSize: 13, fontWeight: 600 }}>
-              Compiling student marks across all assigned teams...
+          <div className="py-14 text-center text-slate-500">
+            <Loader2 className="w-7 h-7 animate-spin mx-auto mb-2 text-[#0B4D88]" />
+            <div className="text-xs font-semibold">
+              Compiling scoped student marks and rubric breakdowns...
             </div>
           </div>
-        ) : filteredRows.length === 0 ? (
-          <div style={{ padding: '40px 0', textAlign: 'center', color: '#94A3B8', fontSize: 13 }}>
-            No students found matching "{searchQuery}".
+        ) : filteredGroups.length === 0 ? (
+          <div className="py-10 text-center text-xs text-slate-500">
+            {searchQuery
+              ? `No students found matching "${searchQuery}".`
+              : 'No student evaluation records available.'}
           </div>
         ) : (
-          <div
-            style={{
-              maxHeight: '440px',
-              overflowY: 'auto',
-              borderRadius: 10,
-              border: '1px solid #E2E8F0',
-            }}
-          >
-            <table
-              style={{
-                width: '100%',
-                borderCollapse: 'collapse',
-                fontSize: 12.5,
-                textAlign: 'left',
-              }}
-            >
-              <thead>
-                <tr style={{ background: '#F1F5F9', borderBottom: '1px solid #CBD5E1', color: '#475569' }}>
-                  <th style={{ padding: '10px 12px' }}>Team</th>
-                  <th style={{ padding: '10px 12px' }}>Student</th>
-                  <th style={{ padding: '10px 12px' }}>USN</th>
-                  <th style={{ padding: '10px 12px', textAlign: 'center' }}>Phase 1</th>
-                  <th style={{ padding: '10px 12px', textAlign: 'center' }}>Phase 2</th>
-                  <th style={{ padding: '10px 12px', textAlign: 'center' }}>Phase 3</th>
-                  <th style={{ padding: '10px 12px', textAlign: 'center', fontWeight: 800 }}>Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredRows.map((r, i) => {
-                  const total =
-                    r.phase1 !== null || r.phase2 !== null || r.phase3 !== null
-                      ? (r.phase1 || 0) + (r.phase2 || 0) + (r.phase3 || 0)
-                      : null;
+          <div className="max-h-[460px] overflow-y-auto space-y-4 pr-1">
+            {filteredGroups.map((group) => {
+              const sortedPhases = [...group.config.phases].sort((a, b) => a.phaseNumber - b.phaseNumber);
+              return (
+                <div
+                  key={group.team.id}
+                  className="rounded-xl border border-[#D6E4EE] overflow-hidden bg-white"
+                >
+                  <div className="px-4 py-2.5 bg-[#F8FAFC] border-b border-[#D6E4EE] flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="px-2 py-0.5 rounded bg-[#EAF4F7] text-[#0B4D88] font-mono text-[11px] font-bold">
+                        {group.team.teamCode}
+                      </span>
+                      <span className="text-xs font-bold text-[#0A2540] truncate">
+                        {group.team.teamName}
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        · {group.team.branch || 'All'}
+                        {group.team.semester ? ` Sem ${group.team.semester}` : ''}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      Scheme: {group.config.scopeKey} (Max {formatMarkValue(group.totalMax)})
+                    </span>
+                  </div>
 
-                  return (
-                    <tr
-                      key={`${r.teamId}-${r.studentId}`}
-                      style={{
-                        borderBottom: '1px solid #F1F5F9',
-                        background: i % 2 === 0 ? '#FFFFFF' : '#FAFAFA',
-                      }}
-                    >
-                      <td style={{ padding: '10px 12px' }}>
-                        <span
-                          style={{
-                            fontWeight: 700,
-                            color: '#0B4D88',
-                            background: '#EAF4F7',
-                            padding: '2px 6px',
-                            borderRadius: 4,
-                            fontSize: 11,
-                            marginRight: 6,
-                          }}
-                        >
-                          {r.teamCode}
-                        </span>
-                        <span style={{ color: '#64748B' }}>{r.teamName}</span>
-                      </td>
-                      <td style={{ padding: '10px 12px' }}>
-                        <div style={{ fontWeight: 600, color: '#1E293B' }}>{r.studentName}</div>
-                        {r.isLead && (
-                          <span
-                            style={{
-                              fontSize: 10,
-                              fontWeight: 700,
-                              color: '#997027',
-                              background: '#FFF3D7',
-                              padding: '1px 5px',
-                              borderRadius: 4,
-                            }}
-                          >
-                            LEAD
-                          </span>
-                        )}
-                      </td>
-                      <td style={{ padding: '10px 12px', color: '#64748B', fontFamily: 'monospace' }}>
-                        {r.usn || '-'}
-                      </td>
-                      <td style={{ padding: '10px 12px', textAlign: 'center' }}>
-                        {r.phase1 !== null ? (
-                          <span style={{ fontWeight: 700, color: '#0F172A' }}>
-                            {r.phase1}
-                            <span style={{ fontSize: 10, color: '#94A3B8' }}>/{r.phase1Max || 40}</span>
-                          </span>
-                        ) : (
-                          <span style={{ color: '#CBD5E1' }}>-</span>
-                        )}
-                      </td>
-                      <td style={{ padding: '10px 12px', textAlign: 'center' }}>
-                        {r.phase2 !== null ? (
-                          <span style={{ fontWeight: 700, color: '#0F172A' }}>
-                            {r.phase2}
-                            <span style={{ fontSize: 10, color: '#94A3B8' }}>/{r.phase2Max || 60}</span>
-                          </span>
-                        ) : (
-                          <span style={{ color: '#CBD5E1' }}>-</span>
-                        )}
-                      </td>
-                      <td style={{ padding: '10px 12px', textAlign: 'center' }}>
-                        {r.phase3 !== null ? (
-                          <span style={{ fontWeight: 700, color: '#0F172A' }}>
-                            {r.phase3}
-                            <span style={{ fontSize: 10, color: '#94A3B8' }}>/{r.phase3Max || 100}</span>
-                          </span>
-                        ) : (
-                          <span style={{ color: '#CBD5E1' }}>-</span>
-                        )}
-                      </td>
-                      <td style={{ padding: '10px 12px', textAlign: 'center', fontWeight: 800 }}>
-                        {total !== null ? (
-                          <span style={{ color: '#107C41' }}>{total}</span>
-                        ) : (
-                          <span style={{ color: '#CBD5E1' }}>-</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-[12px]">
+                      <thead>
+                        <tr className="bg-[#F1F5F9] border-b border-[#CBD5E1] text-[#475569]">
+                          <th className="py-2.5 px-3 whitespace-nowrap">Student</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">USN</th>
+                          {sortedPhases.map((phase) => (
+                            <th
+                              key={phase.id}
+                              className="py-2.5 px-3 text-center whitespace-nowrap"
+                            >
+                              {phase.name} ({formatMarkValue(phase.maxMarks)})
+                            </th>
+                          ))}
+                          <th className="py-2.5 px-3 text-center whitespace-nowrap font-bold text-[#0A2540]">
+                            Total (Max)
+                          </th>
+                          <th className="py-2.5 px-3 text-center whitespace-nowrap">Out of 40</th>
+                          <th className="py-2.5 px-3 text-center whitespace-nowrap">Out of 20</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {group.rows.map((r) => (
+                          <tr key={`${r.teamId}-${r.studentId}`} className="hover:bg-slate-50/60">
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-semibold text-[#1E293B]">
+                                  {r.studentName}
+                                </span>
+                                {r.isLead && (
+                                  <span className="px-1.5 py-0.2 rounded bg-[#FFF3D7] text-[#997027] text-[10px] font-bold">
+                                    LEAD
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">
+                              {r.usn || '—'}
+                            </td>
+                            {r.phases.map((ph, pIdx) => {
+                              const effectiveMax = ph.maxMarks || resolveFallbackPhaseMax(pIdx + 1);
+                              return (
+                              <td
+                                key={ph.phaseId}
+                                className="py-2.5 px-3 text-center align-top whitespace-nowrap"
+                              >
+                                {ph.score !== null ? (
+                                  <div>
+                                    <span className="font-bold text-[#0F172A] tabular-nums">
+                                      {formatMarkValue(ph.score)}
+                                    </span>
+                                    <span className="text-[10px] text-slate-400">
+                                      /{formatMarkValue(effectiveMax)}
+                                    </span>
+                                    {includeRubrics && ph.rubrics.length > 0 && (
+                                      <div className="mt-1 flex flex-wrap justify-center gap-1 max-w-[200px] mx-auto">
+                                        {ph.rubrics.map((rub) => {
+                                          const val = ph.criteria[rub.key];
+                                          return (
+                                            <span
+                                              key={rub.key}
+                                              title={rub.label}
+                                              className="px-1 py-0.2 rounded bg-slate-100 text-[9.5px] font-mono text-slate-600"
+                                            >
+                                              {rub.label.split(' ')[0]}:{' '}
+                                              {val !== undefined ? formatMarkValue(val) : '—'}
+                                            </span>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-300">—</span>
+                                )}
+                              </td>
+                              );
+                            })}
+                            <td className="py-2.5 px-3 text-center font-bold font-mono tabular-nums whitespace-nowrap">
+                              <span
+                                className={
+                                  r.totalEarned !== null ? 'text-[#15803D]' : 'text-slate-300'
+                                }
+                              >
+                                {formatTotalWithMax(r.totalEarned, r.totalMax)}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-bold font-mono tabular-nums text-[#0B4D88]">
+                              {r.outOf40 !== null ? formatMarkValue(r.outOf40) : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-bold font-mono tabular-nums text-[#328F81]">
+                              {r.outOf20 !== null ? formatMarkValue(r.outOf20) : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

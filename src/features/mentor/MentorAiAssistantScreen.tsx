@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Sparkles,
@@ -448,6 +448,21 @@ export const MentorAiAssistantScreen: React.FC = () => {
   );
   const [statusBanner, setStatusBanner] = useState<StatusBannerState | null>(null);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashHighlightIdx, setSlashHighlightIdx] = useState(0);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const slashSuggestions = useMemo(() => {
+    if (!inputText.startsWith('/') || inputText.includes('\n')) return [];
+    const q = inputText.slice(1).trim().toLowerCase();
+    const all = MentorCommandCatalogue.getAllCommands();
+    if (!q) return all;
+    return all.filter(
+      (c) => c.command.toLowerCase().includes(q) || c.description.toLowerCase().includes(q)
+    );
+  }, [inputText]);
+
+  const showSlashPopup = !slashDismissed && slashSuggestions.length > 0;
   const [backendStatus, setBackendStatus] = useState<{
     online: boolean;
     mode: 'express' | 'edge';
@@ -1092,53 +1107,138 @@ export const MentorAiAssistantScreen: React.FC = () => {
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Composer */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSendMessage();
-          }}
-          className="p-3 sm:p-4 border-t border-[#D6E4EE] bg-white flex items-end gap-2.5"
-        >
-          <textarea
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleSendMessage();
-              }
-            }}
-            placeholder={
-              isOnline
-                ? 'Ask about team progress, contributions, schedules, or request a report...'
-                : 'Offline — reconnect to send prompts'
-            }
-            disabled={!isOnline || isSending}
-            rows={2}
-            className="form-textarea !min-h-[46px] max-h-32 flex-1 resize-none"
-          />
+        {/* Composer with / Slash Command Popup */}
+        <div className="relative border-t border-[#D6E4EE] bg-white">
+          {showSlashPopup && (
+            <div
+              role="listbox"
+              aria-label="Slash command suggestions"
+              className="absolute bottom-full left-3 right-3 mb-2 rounded-xl border border-[#D6E4EE] bg-white shadow-lg max-h-64 overflow-y-auto z-20 divide-y divide-slate-100"
+            >
+              <div className="px-3.5 py-2 bg-[#F8FAFC] flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                <span>Slash Commands ({slashSuggestions.length})</span>
+                <span className="font-normal normal-case text-slate-400">
+                  Arrow keys to navigate · Enter to insert · Esc to close
+                </span>
+              </div>
+              {slashSuggestions.map((item, idx) => {
+                const active = idx === slashHighlightIdx;
+                return (
+                  <button
+                    key={item.command}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onMouseEnter={() => setSlashHighlightIdx(idx)}
+                    onClick={() => {
+                      setInputText(item.command);
+                      setSlashDismissed(false);
+                      composerRef.current?.focus();
+                    }}
+                    className={`w-full px-3.5 py-2.5 text-left transition-colors ${
+                      active ? 'bg-[#EFF6FF]' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-[#0A2540]">{item.command}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">{item.description}</div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          {isSending ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSendMessage();
+            }}
+            className="p-3 sm:p-4 flex items-end gap-2.5"
+          >
             <button
               type="button"
-              onClick={handleCancelSend}
-              className="btn btn-danger h-[46px] shrink-0"
+              onClick={() => {
+                setInputText('/');
+                setSlashDismissed(false);
+                setSlashHighlightIdx(0);
+                composerRef.current?.focus();
+              }}
+              disabled={!isOnline || isSending}
+              title="Insert / slash command"
+              className="h-[46px] px-3 rounded-lg border border-[#D6E4EE] bg-slate-50 hover:bg-slate-100 text-xs font-mono font-bold text-[#0B4D88] shrink-0 disabled:opacity-50"
             >
-              <Square className="w-3.5 h-3.5 fill-current" />
-              <span>Cancel</span>
+              /
             </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!isOnline || !inputText.trim()}
-              className="btn btn-primary h-[46px] shrink-0"
-            >
-              <Send className="w-4 h-4" />
-              <span>Send</span>
-            </button>
-          )}
-        </form>
+
+            <textarea
+              ref={composerRef}
+              value={inputText}
+              onChange={(e) => {
+                setInputText(e.target.value);
+                setSlashDismissed(false);
+                setSlashHighlightIdx(0);
+              }}
+              onKeyDown={(e) => {
+                if (showSlashPopup) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setSlashHighlightIdx((i) => (i + 1) % slashSuggestions.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setSlashHighlightIdx(
+                      (i) => (i - 1 + slashSuggestions.length) % slashSuggestions.length
+                    );
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setSlashDismissed(true);
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    e.preventDefault();
+                    const picked = slashSuggestions[slashHighlightIdx] || slashSuggestions[0];
+                    if (picked) setInputText(picked.command);
+                    return;
+                  }
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSendMessage();
+                }
+              }}
+              placeholder={
+                isOnline
+                  ? 'Type / for commands, or ask about team progress, deliverables, marks, or exports...'
+                  : 'Offline — reconnect to send prompts'
+              }
+              disabled={!isOnline || isSending}
+              rows={2}
+              className="form-textarea !min-h-[46px] max-h-32 flex-1 resize-none"
+            />
+
+            {isSending ? (
+              <button
+                type="button"
+                onClick={handleCancelSend}
+                className="btn btn-danger h-[46px] shrink-0"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Cancel</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!isOnline || !inputText.trim()}
+                className="btn btn-primary h-[46px] shrink-0"
+              >
+                <Send className="w-4 h-4" />
+                <span>Send</span>
+              </button>
+            )}
+          </form>
+        </div>
       </div>
 
       <MentorCommandsGuide

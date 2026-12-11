@@ -102,7 +102,7 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
     setErrorMsg(null);
 
     // If user typed a link into the input box but forgot to click "+ Add", include it
-    let finalLinks = [...links];
+    const finalLinks = [...links];
     const pendingLink = linkInput.trim();
     if (pendingLink) {
       try {

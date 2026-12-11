@@ -8,7 +8,7 @@ import { isMentorAiFeatureEnabled } from '../../services/mentor-ai.service';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
-  allowedRoles?: ('STUDENT' | 'TEAM_LEAD' | 'MENTOR')[];
+  allowedRoles?: ('STUDENT' | 'TEAM_LEAD' | 'MENTOR' | 'ADMIN')[];
   requireTeam?: boolean;
 }
 
@@ -17,22 +17,22 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   allowedRoles,
   requireTeam = false,
 }) => {
-  const { status, user, profile, isMentor, isLead, authError, retryAuth, signOut } = useAuth();
+  const { status, user, profile, isAdmin, isMentor, isLead, authError, retryAuth, signOut } = useAuth();
   const { team, loading: teamLoading } = useTeam();
   const location = useLocation();
 
   // 1. Still resolving session on initial cold load
-  if (status === 'loading' || (status === 'ready' && !isMentor && teamLoading && team === null)) {
+  if (status === 'loading' || (status === 'ready' && !isMentor && !isAdmin && teamLoading && team === null)) {
     return (
-      <div className="min-h-screen grid place-items-center bg-[#F4F8FB]">
+      <div className="min-h-screen grid place-items-center bg-[#EAF4F7] dark:bg-[#0B1522]">
         <div className="text-center" style={{ animation: 'pageIn 0.3s ease both' }}>
           <img
             src="/images/trackment_logo.png"
             alt="TrackMent"
             className="w-12 h-12 mx-auto mb-4 rounded-xl object-cover shadow-md"
           />
-          <div className="text-[15px] font-bold text-[#0A2540]">Loading TrackMent...</div>
-          <div className="text-xs text-slate-500 mt-1">Connecting to workspace</div>
+          <div className="text-[15px] font-bold text-[#102F48] dark:text-[#E7F0F7]">Loading TrackMent...</div>
+          <div className="text-xs text-[#48647D] dark:text-[#A9BDD0] mt-1">Connecting to workspace</div>
         </div>
       </div>
     );
@@ -88,10 +88,23 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
     return <>{children}</>;
   }
 
-  // 4. Authenticated with profile
+  // 4. Authenticated with profile (or ADMIN via app_metadata)
+  if (isAdmin) {
+    if (location.pathname !== '/admin') {
+      return <Navigate to="/admin" replace />;
+    }
+    return <>{children}</>;
+  }
+
   if (profile) {
     // If user already has a profile, redirect away from onboarding forms
     if (location.pathname === '/profile/student' || location.pathname === '/profile/faculty') {
+      const isLeadUser = isLead || (team && team.leaderId === profile.id) || profile.role === 'TEAM_LEAD';
+      return <Navigate to={isMentor ? '/mentor/dashboard' : isLeadUser ? '/lead/dashboard' : '/student/dashboard'} replace />;
+    }
+
+    // Role isolation: College Admin Portal is strictly reserved for ADMIN
+    if (location.pathname.startsWith('/admin')) {
       const isLeadUser = isLead || (team && team.leaderId === profile.id) || profile.role === 'TEAM_LEAD';
       return <Navigate to={isMentor ? '/mentor/dashboard' : isLeadUser ? '/lead/dashboard' : '/student/dashboard'} replace />;
     }
@@ -141,7 +154,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
       return <Navigate to={isLeadUser ? '/lead/dashboard' : '/student/dashboard'} replace />;
     }
 
-    const effectiveRole: ('STUDENT' | 'TEAM_LEAD' | 'MENTOR') = isLeadUser ? 'TEAM_LEAD' : profile.role;
+    const effectiveRole: ('STUDENT' | 'TEAM_LEAD' | 'MENTOR' | 'ADMIN') = isLeadUser ? 'TEAM_LEAD' : profile.role;
     if (allowedRoles && !allowedRoles.includes(effectiveRole)) {
       return <Navigate to={isLeadUser ? '/lead/dashboard' : '/student/dashboard'} replace />;
     }

@@ -5,6 +5,7 @@ import { AuthService } from '../services/auth.service';
 import { TeamModel, ProfileModel } from '../types';
 import { useAuth } from './AuthContext';
 import { fastCache } from '../utils/cache';
+import { watchTeamSyncState } from '../services/realtimeSync';
 
 interface TeamContextType {
   team: TeamModel | null;
@@ -178,6 +179,19 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
+  }, [userId, isMentor, team?.id, loadTeamData]);
+
+  // Visibility-aware RPC sync reconciliation for paused tabs & realtime fallback
+  useEffect(() => {
+    if (!userId || isMentor || !team?.id) return;
+    return watchTeamSyncState({
+      teamId: team.id,
+      onStaleDetected: () => {
+        fastCache.invalidate(`my_team_${userId}`);
+        fastCache.invalidate(`roster_${team.id}`);
+        loadTeamData(true);
+      },
+    });
   }, [userId, isMentor, team?.id, loadTeamData]);
 
   const refreshTeam = useCallback(async () => {

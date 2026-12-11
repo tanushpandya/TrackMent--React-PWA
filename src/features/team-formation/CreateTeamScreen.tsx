@@ -15,6 +15,9 @@ import { useToast } from '../../context/ToastContext';
 import { TeamService } from '../../services/team.service';
 import { ProfileModel } from '../../types';
 import { AppCard } from '../../components/common/AppCard';
+import { formatUserError } from '../../utils/errorSanitizer';
+
+const THEME_PRESETS = ['AI / ML', 'Web Dev', 'IoT', 'Cybersecurity', 'Cloud & DevOps', 'Robotics'];
 
 export const CreateTeamScreen: React.FC = () => {
   const { user, profile, refreshProfile } = useAuth();
@@ -25,7 +28,9 @@ export const CreateTeamScreen: React.FC = () => {
   const [teamName, setTeamName] = useState('');
   const [projectTitle, setProjectTitle] = useState('');
   const [projectGist, setProjectGist] = useState('');
+  const [objectives, setObjectives] = useState('');
   const [theme, setTheme] = useState('');
+  const [projectCategory, setProjectCategory] = useState<'INTRA_DEPT' | 'INTERDISCIPLINARY'>('INTRA_DEPT');
   const [selectedInvitees, setSelectedInvitees] = useState<ProfileModel[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,27 +66,36 @@ export const CreateTeamScreen: React.FC = () => {
 
     setIsSubmitting(true);
     setError(null);
+    const inviteWarnings: string[] = [];
 
     try {
       const newTeam = await TeamService.createTeam({
         teamName: teamName.trim(),
         projectTitle: projectTitle.trim(),
         projectGist: projectGist.trim(),
+        abstractText: projectGist.trim(),
+        objectives: objectives.trim() || undefined,
         theme: theme.trim(),
+        projectCategory,
         branch: profile?.branch || '',
         invitees: selectedInvitees,
+        onInviteWarning: (msg) => inviteWarnings.push(msg),
       });
 
       // Clear session storage invitees
       sessionStorage.removeItem('trackment_selected_invitees');
 
-      showToast(`Team "${newTeam.teamName}" created! You are now the Team Lead.`, 'success');
+      if (inviteWarnings.length > 0) {
+        showToast(`Team "${newTeam.teamName}" created, but some invitations were blocked: ${inviteWarnings.join(' | ')}`, 'info');
+      } else {
+        showToast(`Team "${newTeam.teamName}" created! You are now the Team Lead.`, 'success');
+      }
       await refreshProfile();
       await refreshTeam();
-      navigate('/student/dashboard', { replace: true });
-    } catch (err: any) {
+      navigate('/lead/dashboard', { replace: true });
+    } catch (err: unknown) {
       console.error('Error creating team:', err);
-      setError(err?.message || 'Could not create team. Please try again.');
+      setError(formatUserError(err, 'Could not create team. Please try again.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -268,6 +282,94 @@ export const CreateTeamScreen: React.FC = () => {
                   fontSize: '14px',
                   outline: 'none',
                   color: 'var(--color-text-primary)',
+                }}
+              />
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                {THEME_PRESETS.map((preset) => {
+                  const selected = theme.trim().toLowerCase() === preset.toLowerCase();
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setTheme(preset);
+                        if (error) setError(null);
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                        selected
+                          ? 'bg-[#0B4D88] text-white border-[#0B4D88]'
+                          : 'bg-white text-[#48647D] border-[#D1E2EC] hover:border-[#0B4D88]'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Project Category */}
+            <div style={{ marginBottom: '18px' }}>
+              <label
+                style={{
+                  display: 'block',
+                  fontSize: '13.5px',
+                  fontWeight: 700,
+                  color: 'var(--color-text-primary)',
+                  marginBottom: '6px',
+                }}
+              >
+                Project Category
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                {[
+                  { value: 'INTRA_DEPT' as const, label: 'Intra-Department' },
+                  { value: 'INTERDISCIPLINARY' as const, label: 'Interdisciplinary' },
+                ].map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setProjectCategory(opt.value)}
+                    className={`h-10 rounded-lg border text-xs font-bold transition-colors ${
+                      projectCategory === opt.value
+                        ? 'bg-[#EAF3FA] border-[#0B4D88] text-[#0B4D88]'
+                        : 'bg-white border-[#D1E2EC] text-[#48647D] hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Key Objectives (Optional) */}
+            <div style={{ marginBottom: '24px' }}>
+              <label
+                style={{
+                  display: 'block',
+                  fontSize: '13.5px',
+                  fontWeight: 700,
+                  color: 'var(--color-text-primary)',
+                  marginBottom: '6px',
+                }}
+              >
+                Key Objectives (Optional)
+              </label>
+              <textarea
+                rows={3}
+                value={objectives}
+                onChange={(e) => setObjectives(e.target.value)}
+                placeholder={'1. Literature survey and architecture design\n2. Core implementation & testing\n3. Final demo and paper'}
+                style={{
+                  width: '100%',
+                  padding: '11px 14px',
+                  borderRadius: '8px',
+                  border: '1.5px solid var(--color-border)',
+                  fontSize: '13.5px',
+                  outline: 'none',
+                  color: 'var(--color-text-primary)',
+                  fontFamily: 'inherit',
+                  resize: 'vertical',
                 }}
               />
             </div>

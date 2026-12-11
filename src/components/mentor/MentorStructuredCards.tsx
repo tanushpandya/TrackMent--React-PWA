@@ -1,4 +1,19 @@
 import React from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  PieChart,
+  Pie,
+  Cell,
+  CartesianGrid,
+} from 'recharts';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -13,37 +28,13 @@ import { exportStructuredTableToXlsx } from '../../services/mentor-ai.service';
 import { MentorAiStructuredTable } from '../../types';
 
 const CHART_COLORS = [
-  '#1D63ED',
-  '#15803D',
-  '#D97706',
-  '#7C3AED',
-  '#0891B2',
-  '#BE123C',
+  '#0B4D88',
+  '#328F81',
+  '#A67827',
+  '#6D65A5',
+  '#B34F5C',
+  '#997027',
 ];
-
-function renderInlineFormatting(text: string): React.ReactNode[] {
-  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-  return tokens.map((tok, i) => {
-    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
-      return (
-        <strong key={i} className="font-bold text-[#0A2540]">
-          {tok.slice(2, -2)}
-        </strong>
-      );
-    }
-    if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
-      return (
-        <code
-          key={i}
-          className="px-1 py-0.2 rounded bg-slate-100 border border-slate-200 font-mono text-[11.5px] text-[#0F4C81]"
-        >
-          {tok.slice(1, -1)}
-        </code>
-      );
-    }
-    return <React.Fragment key={i}>{tok}</React.Fragment>;
-  });
-}
 
 export const SafeFormattedMarkdown: React.FC<{ content: string; isUser?: boolean }> = ({
   content,
@@ -53,38 +44,60 @@ export const SafeFormattedMarkdown: React.FC<{ content: string; isUser?: boolean
     return <div className="text-[13px] leading-relaxed whitespace-pre-wrap break-words">{content}</div>;
   }
 
-  const lines = content.split('\n');
   return (
-    <div className="text-[13px] leading-relaxed space-y-1.5 break-words">
-      {lines.map((rawLine, idx) => {
-        const line = rawLine.trimEnd();
-        if (!line.trim()) return <div key={idx} className="h-1" />;
-
-        if (line.startsWith('### ')) {
-          return (
-            <h4 key={idx} className="text-xs font-extrabold uppercase tracking-wide text-[#0F4C81] pt-1">
-              {renderInlineFormatting(line.slice(4))}
+    <div className="text-[13px] leading-relaxed space-y-2 break-words mentor-markdown">
+      <ReactMarkdown
+        remarkPlugins={[remarkMath]}
+        rehypePlugins={[rehypeKatex]}
+        skipHtml
+        components={{
+          h1: ({ children }) => (
+            <h3 className="text-[14px] font-extrabold text-[#0A2540] pt-1">{children}</h3>
+          ),
+          h2: ({ children }) => (
+            <h3 className="text-[13.5px] font-extrabold text-[#0A2540] pt-1">{children}</h3>
+          ),
+          h3: ({ children }) => (
+            <h4 className="text-xs font-extrabold uppercase tracking-wide text-[#0B4D88] pt-1">
+              {children}
             </h4>
-          );
-        }
-        if (line.startsWith('## ') || line.startsWith('# ')) {
-          const text = line.replace(/^#{1,3}\s+/, '');
-          return (
-            <h3 key={idx} className="text-[13.5px] font-extrabold text-[#0A2540] pt-1">
-              {renderInlineFormatting(text)}
-            </h3>
-          );
-        }
-        if (/^[-*•]\s+/.test(line.trim())) {
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-1">
-              <span className="text-[#1D63ED] font-bold mt-0.5">•</span>
-              <span className="flex-1">{renderInlineFormatting(line.trim().replace(/^[-*•]\s+/, ''))}</span>
-            </div>
-          );
-        }
-        return <p key={idx}>{renderInlineFormatting(line)}</p>;
-      })}
+          ),
+          p: ({ children }) => <p className="leading-relaxed">{children}</p>,
+          ul: ({ children }) => <ul className="list-disc pl-4 space-y-1">{children}</ul>,
+          ol: ({ children }) => <ol className="list-decimal pl-4 space-y-1">{children}</ol>,
+          li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+          strong: ({ children }) => (
+            <strong className="font-bold text-[#0A2540]">{children}</strong>
+          ),
+          a: ({ href, children }) => (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#0B4D88] underline hover:opacity-80"
+            >
+              {children}
+            </a>
+          ),
+          code: ({ className, children }) => {
+            const isBlock = Boolean(className && className.includes('language-'));
+            if (isBlock) {
+              return (
+                <pre className="p-2.5 rounded-lg bg-slate-900 text-slate-100 text-[11.5px] font-mono overflow-x-auto my-1.5">
+                  <code>{children}</code>
+                </pre>
+              );
+            }
+            return (
+              <code className="px-1 py-0.2 rounded bg-slate-100 border border-slate-200 font-mono text-[11.5px] text-[#0B4D88]">
+                {children}
+              </code>
+            );
+          },
+        }}
+      >
+        {content}
+      </ReactMarkdown>
     </div>
   );
 };
@@ -227,37 +240,86 @@ export const MentorStructuredCards: React.FC<{
   // 6. generate_chart
   if (toolName === 'generate_chart') {
     const title = String(data.title || 'Cohort Metric Breakdown');
-    const points = Array.isArray(data.data_points) ? (data.data_points as any[]) : [];
-    const maxVal = Math.max(1, ...points.map((p) => Number(p.value || 0)));
+    const chartType = String(data.chart_type || data.chartType || 'bar').toLowerCase();
+    const rawPoints = Array.isArray(data.data_points) ? (data.data_points as any[]) : [];
+    const points = rawPoints.map((pt, idx) => ({
+      name: String(pt.label || pt.name || `Item ${idx + 1}`),
+      value: Number(pt.value || 0),
+    }));
 
     return (
       <div className="mt-3 rounded-xl border border-[#D6E4EE] bg-white p-3.5 space-y-2.5">
         <div className="flex items-center justify-between text-xs font-extrabold text-[#0A2540]">
           <span className="flex items-center gap-1.5">
-            <BarChart2 className="w-3.5 h-3.5 text-[#1D63ED]" /> {title}
+            <BarChart2 className="w-3.5 h-3.5 text-[#0B4D88]" /> {title}
           </span>
           {data.total_value != null && (
-            <span className="font-mono text-[11px] text-[#1D63ED]">Total: {String(data.total_value)}</span>
+            <span className="font-mono text-[11px] text-[#0B4D88]">Total: {String(data.total_value)}</span>
           )}
         </div>
-        <div className="space-y-2">
-          {points.map((pt, idx) => {
-            const val = Number(pt.value || 0);
-            const pct = Math.round((val / maxVal) * 100);
-            const color = CHART_COLORS[idx % CHART_COLORS.length];
-            return (
-              <div key={idx} className="space-y-1">
-                <div className="flex justify-between text-[11px] font-semibold">
-                  <span className="text-[#0A2540]">{String(pt.label || pt.name || `Item ${idx + 1}`)}</span>
-                  <span className="font-mono text-slate-600">{val}</span>
+        {points.length === 0 ? (
+          <div className="py-4 text-center text-xs text-slate-500">No chart data points available.</div>
+        ) : chartType === 'pie' ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+            <div className="h-52 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={points}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    outerRadius={72}
+                    innerRadius={36}
+                    paddingAngle={2}
+                  >
+                    {points.map((_entry, idx) => (
+                      <Cell key={`cell-${idx}`} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+            <div className="space-y-1.5">
+              {points.map((pt, idx) => (
+                <div key={idx} className="flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-1.5 truncate text-[#0A2540] font-semibold">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ background: CHART_COLORS[idx % CHART_COLORS.length] }}
+                    />
+                    <span className="truncate">{pt.name}</span>
+                  </span>
+                  <span className="font-mono font-bold text-slate-600 shrink-0 ml-2">{pt.value}</span>
                 </div>
-                <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                  <div className="h-full rounded-full" style={{ width: `${pct}%`, background: color }} />
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={points} margin={{ top: 8, right: 12, left: 0, bottom: 20 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                <XAxis
+                  dataKey="name"
+                  tick={{ fontSize: 11, fill: '#475569' }}
+                  interval={0}
+                  angle={points.length > 5 ? -18 : 0}
+                  textAnchor={points.length > 5 ? 'end' : 'middle'}
+                />
+                <YAxis tick={{ fontSize: 11, fill: '#475569' }} allowDecimals={false} />
+                <Tooltip />
+                <Bar dataKey="value" radius={[4, 4, 0, 0]}>
+                  {points.map((_entry, idx) => (
+                    <Cell key={`bar-${idx}`} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        )}
       </div>
     );
   }

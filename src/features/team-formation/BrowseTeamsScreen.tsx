@@ -19,6 +19,7 @@ import { TeamService } from '../../services/team.service';
 import { TeamModel, JoinRequestModel } from '../../types';
 import { AppCard } from '../../components/common/AppCard';
 import { Modal } from '../../components/common/Modal';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 const THEME_FILTERS = ['All', 'AI / ML', 'Web Dev', 'IoT', 'Cybersecurity', 'Cloud & DevOps'];
 
@@ -78,8 +79,8 @@ export const BrowseTeamsScreen: React.FC = () => {
       setTargetTeam(null);
       setJoinPitch('');
       await loadData();
-    } catch (err: any) {
-      showToast(err?.message || 'Could not send join request.', 'error');
+    } catch (err: unknown) {
+      showToast(formatUserError(err, 'Could not send join request.'), 'error');
     } finally {
       setIsSending(false);
     }

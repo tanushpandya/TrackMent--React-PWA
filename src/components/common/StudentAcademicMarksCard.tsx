@@ -1,23 +1,92 @@
-import React, { useState } from 'react';
-import { Award, ShieldCheck, ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
-import { TeamEvaluation } from '../../types';
+import React, { useMemo, useState } from 'react';
+import { Award, ShieldCheck, ChevronDown, ChevronUp, ListChecks } from 'lucide-react';
+import { TeamEvaluation, TeamModel } from '../../types';
+import { EvaluationConfigModel, PhaseConfigModel } from '../../types/evaluationConfig';
 import { useAuth } from '../../context/AuthContext';
+import { useEffectiveEvaluationConfig } from '../../hooks/useEvaluationConfigs';
 import { AppCard } from './AppCard';
 import { LargestRemainderAllocator } from '../../utils/largestRemainderAllocator';
+import {
+  extractMemberCriteriaMap,
+  formatCriterionLabel,
+  matchEvaluationToPhase,
+  resolveMemberEvaluationScore,
+} from '../../utils/phaseMatcher';
 
 interface StudentAcademicMarksCardProps {
   evaluations: TeamEvaluation[];
+  team?: TeamModel | null;
+  config?: EvaluationConfigModel;
   isMarksVisible?: boolean;
   loading?: boolean;
 }
 
+interface ResolvedMarkItem {
+  key: string;
+  evalRow: TeamEvaluation;
+  phaseConfig?: PhaseConfigModel;
+  score: number;
+  maxMarks: number;
+  isIndividual: boolean;
+}
+
 export const StudentAcademicMarksCard: React.FC<StudentAcademicMarksCardProps> = ({
   evaluations = [],
+  team = null,
+  config: providedConfig,
   isMarksVisible = true,
   loading = false,
 }) => {
   const { user, profile } = useAuth();
-  const [expandedEvId, setExpandedEvId] = useState<number | null>(null);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+
+  const { config: hookConfig } = useEffectiveEvaluationConfig({
+    branch: team?.branch ?? profile?.branch,
+    semester: team?.semester ?? profile?.semester,
+    projectCategory: team?.projectCategory,
+  });
+
+  const effectiveConfig = providedConfig ?? hookConfig;
+
+  const items = useMemo<ResolvedMarkItem[]>(() => {
+    const validEvals = evaluations.filter((e) => e.phaseName !== '__MARKS_VISIBILITY__');
+    if (validEvals.length === 0) return [];
+
+    const matchedEvalIds = new Set<number>();
+    const resolved: ResolvedMarkItem[] = [];
+
+    for (const phase of effectiveConfig.phases) {
+      const ev = matchEvaluationToPhase(validEvals, phase);
+      if (!ev) continue;
+      matchedEvalIds.add(ev.id);
+      const res = resolveMemberEvaluationScore(ev, user?.id, profile?.usn);
+      if (!res) continue;
+      resolved.push({
+        key: `phase_${phase.phaseNumber}_${ev.id}`,
+        evalRow: ev,
+        phaseConfig: phase,
+        score: res.score,
+        maxMarks: Number(ev.maxMarks || phase.maxMarks || 50),
+        isIndividual: res.isIndividual,
+      });
+    }
+
+    // Preserve any legacy or custom evaluations that did not match configured phase titles
+    for (const ev of validEvals) {
+      if (matchedEvalIds.has(ev.id)) continue;
+      const res = resolveMemberEvaluationScore(ev, user?.id, profile?.usn);
+      if (!res) continue;
+      resolved.push({
+        key: `legacy_${ev.id}`,
+        evalRow: ev,
+        score: res.score,
+        maxMarks: Number(ev.maxMarks || 50),
+        isIndividual: res.isIndividual,
+      });
+    }
+
+    return resolved;
+  }, [evaluations, effectiveConfig, user?.id, profile?.usn]);
 
   if (!loading && !isMarksVisible) {
     return (
@@ -26,184 +95,91 @@ export const StudentAcademicMarksCard: React.FC<StudentAcademicMarksCardProps> =
           title="Academic Evaluations & Milestone Marks"
           subtitle="Continuous Internal Evaluation (CIE) status"
         >
-          <div className="p-4 rounded-xl border border-[#D6E4EE] bg-slate-50/70 flex items-center gap-3 text-xs text-slate-600">
-            <Award className="w-5 h-5 text-slate-400 shrink-0" />
-            <div>
-              <div className="font-bold text-[#0A2540]">Marks Under Faculty Review</div>
-              <div className="text-slate-500 mt-0.5">
-                Evaluations are currently hidden until your faculty mentor releases marks to the team.
-              </div>
-            </div>
+          <div className="p-4 rounded-xl border border-[#D1E2EC] dark:border-[#253B56] bg-[#EFF6F9] dark:bg-[#182B42] text-xs text-[#48647D] dark:text-[#A9BDD0]">
+            Marks have been temporarily withheld for moderation by your faculty mentor.
           </div>
         </AppCard>
       </div>
     );
   }
 
-  // 1. Filter out internal system records (e.g. __MARKS_VISIBILITY__)
-  const cleanEvals = (evaluations || []).filter((e) => {
-    const p = (e.phaseName || '').trim();
-    if (!p || p.startsWith('__')) return false;
-    const lower = p.toLowerCase();
-    if (lower.includes('visibility') || lower.includes('dummy') || lower.includes('mock')) {
-      return false;
-    }
-
-    // If individual member marks are set, check if this student is included
-    const hasMemberMarks = e.memberMarks && Object.keys(e.memberMarks).length > 0;
-    if (hasMemberMarks) {
-      const hasId = user?.id && e.memberMarks[user.id] !== undefined;
-      const hasUsn = profile?.usn && e.memberMarks[profile.usn] !== undefined;
-      // If it has individual marks and this student is not in it, it belongs to another teammate
-      if (!hasId && !hasUsn) {
-        return false;
-      }
-    }
-    return true;
-  });
-
-  // 2. Deduplicate by phase name (keeping the latest authentic entry per phase)
-  const phaseMap = new Map<
-    string,
-    { ev: TeamEvaluation; score: number; maxMarks: number }
-  >();
-
-  for (const ev of cleanEvals) {
-    const normKey = ev.phaseName.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const isIndividual =
-      (user?.id && ev.memberMarks && ev.memberMarks[user.id] !== undefined) ||
-      (profile?.usn && ev.memberMarks && ev.memberMarks[profile.usn] !== undefined);
-
-    const score =
-      user?.id && ev.memberMarks && ev.memberMarks[user.id] !== undefined
-        ? Number(ev.memberMarks[user.id])
-        : profile?.usn && ev.memberMarks && ev.memberMarks[profile.usn] !== undefined
-        ? Number(ev.memberMarks[profile.usn])
-        : Number(ev.totalMarks || 0);
-
-    const maxMarks = Number(
-      ev.maxMarks ||
-        (normKey.includes('1') ? 40 : normKey.includes('2') ? 60 : normKey.includes('3') ? 100 : 50)
-    );
-
-    const existing = phaseMap.get(normKey);
-    if (!existing) {
-      phaseMap.set(normKey, { ev, score, maxMarks });
-    } else {
-      // Prioritize individual evaluation over older cohort row
-      const existingIsIndiv =
-        (user?.id && existing.ev.memberMarks && existing.ev.memberMarks[user.id] !== undefined) ||
-        (profile?.usn && existing.ev.memberMarks && existing.ev.memberMarks[profile.usn] !== undefined);
-
-      if (isIndividual && !existingIsIndiv) {
-        phaseMap.set(normKey, { ev, score, maxMarks });
-      }
-    }
-  }
-
-  const items = Array.from(phaseMap.values());
-
-  // If loading or no marks recorded yet, don't show an empty broken card
-  if (loading) {
+  if (loading || items.length === 0) {
     return null;
   }
 
-  if (items.length === 0) {
-    return null;
-  }
-
-  // Calculate cumulative score
-  let totalAwarded = 0;
-  let totalMax = 0;
-  items.forEach((item) => {
-    totalAwarded += item.score;
-    totalMax += item.maxMarks;
-  });
-
-  const cumulativePct =
-    totalMax > 0 ? ((totalAwarded / totalMax) * 100).toFixed(1) : '0';
-
-  const resolveMemberRubricMap = (ev: TeamEvaluation): Record<string, any> | null => {
-    const raw = ev.rubricScores;
-    if (!raw || typeof raw !== 'object') return null;
-    const membersObj = (raw as any).members;
-    if (membersObj && typeof membersObj === 'object') {
-      if (user?.id && membersObj[user.id] && typeof membersObj[user.id] === 'object') {
-        return membersObj[user.id];
-      }
-      if (profile?.usn && membersObj[profile.usn] && typeof membersObj[profile.usn] === 'object') {
-        return membersObj[profile.usn];
-      }
-    }
-    if ((raw as any).criteria && typeof (raw as any).criteria === 'object') {
-      return (raw as any).criteria;
-    }
-    return raw;
-  };
+  const totalAwarded = items.reduce((sum, item) => sum + item.score, 0);
+  const totalMax = items.reduce((sum, item) => sum + item.maxMarks, 0);
+  const cumulativePct = totalMax > 0 ? ((totalAwarded / totalMax) * 100).toFixed(1) : '0';
 
   return (
     <div style={{ marginBottom: 20 }}>
       <AppCard
         title="Academic Evaluations & Milestone Marks"
-        subtitle="Official continuous evaluation milestone marks recorded by your faculty mentor."
+        subtitle={`${effectiveConfig.title} (${effectiveConfig.phases.map((p) => p.maxMarks).join(' + ')} marks)`}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {items.map(({ ev, score, maxMarks }) => {
+        <div className="flex flex-col gap-3">
+          {items.map(({ key, evalRow: ev, phaseConfig, score, maxMarks, isIndividual }) => {
             const pct = maxMarks > 0 ? ((score / maxMarks) * 100).toFixed(0) : '0';
-            const resolvedRubric = resolveMemberRubricMap(ev);
-            const hasRubrics = Boolean(resolvedRubric && Object.keys(resolvedRubric).length > 0);
-            const isIndiv =
-              (user?.id && ev.memberMarks && ev.memberMarks[user.id] !== undefined) ||
-              (profile?.usn && ev.memberMarks && ev.memberMarks[profile.usn] !== undefined);
-            const isExpanded = expandedEvId === ev.id;
-            const phaseNum = LargestRemainderAllocator.resolvePhaseNumber(ev.phaseName);
-            const criteria = LargestRemainderAllocator.getCriteriaForPhase(phaseNum);
+            const criteriaMap = extractMemberCriteriaMap(ev, user?.id, profile?.usn);
+            const hasRubrics = Object.keys(criteriaMap).length > 0;
+            const isExpanded = expandedKey === key;
+
+            const criteriaList =
+              phaseConfig && phaseConfig.rubrics.length > 0
+                ? phaseConfig.rubrics
+                : LargestRemainderAllocator.getCriteriaForPhase(
+                    LargestRemainderAllocator.resolvePhaseNumber(ev.phaseName)
+                  );
+
+            const criteriaRows: { key: string; label: string; score: number; maxMarks: number }[] = [];
+            const seenKeys = new Set<string>();
+            for (const c of criteriaList) {
+              if (criteriaMap[c.key] !== undefined) {
+                criteriaRows.push({
+                  key: c.key,
+                  label: c.label,
+                  score: criteriaMap[c.key],
+                  maxMarks: c.maxMarks,
+                });
+                seenKeys.add(c.key);
+              }
+            }
+            for (const [k, val] of Object.entries(criteriaMap)) {
+              if (seenKeys.has(k) || k === 'partial_results') continue;
+              criteriaRows.push({
+                key: k,
+                label: formatCriterionLabel(k, phaseConfig),
+                score: val,
+                maxMarks,
+              });
+            }
 
             return (
               <div
-                key={ev.id}
-                style={{
-                  padding: '14px 18px',
-                  borderRadius: 14,
-                  background: '#FFFFFF',
-                  border: '1px solid #D5E8EF',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                }}
+                key={key}
+                className="p-4 rounded-xl bg-white dark:bg-[#182B42] border border-[#D1E2EC] dark:border-[#253B56] flex flex-col gap-2.5"
               >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: 12,
-                  }}
-                >
+                <div className="flex items-center justify-between flex-wrap gap-3">
                   <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: 14, fontWeight: 800, color: '#102F48' }}>
-                        {ev.phaseName}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-extrabold text-[#102F48] dark:text-[#E7F0F7] inline-flex items-center gap-1.5">
+                        <Award className="w-4 h-4 text-[#0B4D88] dark:text-[#4B9CE2]" />
+                        {phaseConfig?.name || ev.phaseName}
                       </span>
                       <span className="badge badge-confirmed">
                         {score} / {maxMarks} Marks
                       </span>
                       <span
-                        style={{
-                          fontSize: 10,
-                          fontWeight: 700,
-                          padding: '2px 7px',
-                          borderRadius: 6,
-                          background: isIndiv ? '#EFF6FF' : '#F1F5F9',
-                          color: isIndiv ? '#1D63ED' : '#475569',
-                          border: isIndiv ? '1px solid #BFDBFE' : '1px solid #CBD5E1',
-                        }}
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                          isIndividual
+                            ? 'bg-[#EAF3FA] text-[#0B4D88] border-[#B9D4EA] dark:bg-[#152E47] dark:text-[#72B6F0] dark:border-[#2B4B6E]'
+                            : 'bg-slate-100 text-slate-600 border-slate-300 dark:bg-[#122134] dark:text-[#A9BDD0] dark:border-[#253B56]'
+                        }`}
                       >
-                        {isIndiv ? 'Individual' : 'Cohort'}
+                        {isIndividual ? 'Individual' : 'Cohort'}
                       </span>
                     </div>
-                    <div style={{ fontSize: 11.5, color: '#7992A1', marginTop: 3 }}>
+                    <div className="text-[11.5px] text-[#6E859A] dark:text-[#9BB0C9] mt-1">
                       Evaluated by {ev.evaluatorName || 'Faculty Mentor'}
                       {ev.createdAt && (
                         <>
@@ -216,83 +192,49 @@ export const StudentAcademicMarksCard: React.FC<StudentAcademicMarksCardProps> =
                       )}
                     </div>
                     {ev.remarks && (
-                      <div style={{ fontSize: 12.5, color: '#31566E', marginTop: 6 }}>
-                        "{ev.remarks}"
+                      <div className="text-xs text-[#48647D] dark:text-[#A9BDD0] mt-1.5">
+                        &ldquo;{ev.remarks}&rdquo;
                       </div>
                     )}
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <div style={{ fontSize: 18, fontWeight: 900, color: '#0B4D88' }}>
+
+                  <div className="flex items-center gap-3">
+                    <div className="text-lg font-black text-[#0B4D88] dark:text-[#4B9CE2]">
                       {pct}%
                     </div>
                     {hasRubrics && (
                       <button
                         type="button"
-                        onClick={() => setExpandedEvId(isExpanded ? null : ev.id)}
-                        style={{
-                          background: 'rgba(11, 77, 136, 0.08)',
-                          border: 'none',
-                          borderRadius: 8,
-                          padding: '6px 10px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          fontSize: 11,
-                          fontWeight: 700,
-                          color: '#0B4D88',
-                          cursor: 'pointer',
-                        }}
+                        onClick={() => setExpandedKey(isExpanded ? null : key)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#EAF3FA] dark:bg-[#152E47] text-[#0B4D88] dark:text-[#72B6F0] text-[11px] font-bold inline-flex items-center gap-1 hover:opacity-90 transition-opacity"
                       >
-                        <Sparkles size={12} />
-                        {isExpanded ? 'Hide Rubric' : 'View Rubric'}
-                        {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                        <ListChecks className="w-3.5 h-3.5" />
+                        <span>{isExpanded ? 'Hide Rubric' : 'View Rubric'}</span>
+                        {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                       </button>
                     )}
                   </div>
                 </div>
 
-                {/* Rubric Breakdown Drawer */}
                 {hasRubrics && isExpanded && (
-                  <div
-                    style={{
-                      marginTop: 6,
-                      padding: '10px 14px',
-                      background: '#F8FAFC',
-                      borderRadius: 10,
-                      border: '1px solid #E2E8F0',
-                    }}
-                  >
-                    <div style={{ fontSize: 11.5, fontWeight: 700, color: '#475569', marginBottom: 8 }}>
+                  <div className="mt-1 p-3 rounded-xl bg-[#F6FAFC] dark:bg-[#122134] border border-[#D1E2EC] dark:border-[#253B56]">
+                    <div className="text-[11px] font-bold text-[#48647D] dark:text-[#A9BDD0] mb-2">
                       Criteria-level Marks Breakdown:
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8 }}>
-                      {criteria.map((c) => {
-                        const rawVal = resolvedRubric?.[c.key];
-                        const cScore =
-                          rawVal && typeof rawVal === 'object'
-                            ? Object.values(rawVal).reduce((acc: number, v: any) => acc + (Number(v) || 0), 0)
-                            : rawVal;
-                        if (cScore === undefined) return null;
-                        return (
-                          <div
-                            key={c.key}
-                            style={{
-                              background: '#FFFFFF',
-                              padding: '8px 10px',
-                              borderRadius: 8,
-                              border: '1px solid #E2E8F0',
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                            }}
-                          >
-                            <span style={{ fontSize: 11, color: '#334155', fontWeight: 600 }}>{c.label}</span>
-                            <span style={{ fontSize: 11.5, fontWeight: 800, color: '#0B4D88' }}>
-                              {cScore} / {c.maxMarks}
-                            </span>
-                          </div>
-                        );
-                      })}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {criteriaRows.map((c) => (
+                        <div
+                          key={c.key}
+                          className="bg-white dark:bg-[#182B42] px-3 py-2 rounded-lg border border-[#D1E2EC] dark:border-[#253B56] flex justify-between items-center gap-2"
+                        >
+                          <span className="text-[11px] font-semibold text-[#102F48] dark:text-[#E7F0F7]">
+                            {c.label}
+                          </span>
+                          <span className="text-[11.5px] font-extrabold font-mono text-[#0B4D88] dark:text-[#72B6F0] shrink-0">
+                            {c.score} / {c.maxMarks}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -300,41 +242,17 @@ export const StudentAcademicMarksCard: React.FC<StudentAcademicMarksCardProps> =
             );
           })}
 
-          {/* Cumulative Score Summary Banner */}
           {totalMax > 0 && items.length > 1 && (
-            <div
-              style={{
-                marginTop: 6,
-                padding: '12px 18px',
-                borderRadius: 12,
-                background: 'linear-gradient(135deg, #0B4D88, #18719E)',
-                color: '#FFFFFF',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: 10,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ShieldCheck size={18} color="#43D6EE" />
-                <span style={{ fontSize: 13, fontWeight: 800 }}>
-                  Cumulative Academic Score
-                </span>
+            <div className="mt-1 px-4 py-3 rounded-xl bg-gradient-to-r from-[#0B4D88] to-[#328F81] text-white flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#A9DAD2]" />
+                <span className="text-xs font-extrabold">Cumulative Academic Score</span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span style={{ fontSize: 17, fontWeight: 900 }}>
+              <div className="flex items-center gap-2.5">
+                <span className="text-base font-black font-mono">
                   {totalAwarded} / {totalMax} Marks
                 </span>
-                <span
-                  style={{
-                    padding: '2px 8px',
-                    borderRadius: 6,
-                    background: 'rgba(255, 255, 255, 0.2)',
-                    fontSize: 12,
-                    fontWeight: 800,
-                  }}
-                >
+                <span className="px-2 py-0.5 rounded-md bg-white/20 text-xs font-extrabold font-mono">
                   {cumulativePct}%
                 </span>
               </div>

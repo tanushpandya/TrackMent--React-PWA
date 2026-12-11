@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { FeedbackService } from '../../services/feedback.service';
 import { Modal } from '../../components/common/Modal';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 interface FeedbackModalProps {
   isOpen: boolean;
@@ -66,9 +67,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
       setContent('');
       if (onFeedbackSent) onFeedbackSent();
       onClose();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error submitting feedback:', err);
-      setError(err?.message || 'Could not send feedback. Please try again.');
+      setError(formatUserError(err, 'Could not send feedback. Please try again.'));
     } finally {
       setIsSubmitting(false);
     }

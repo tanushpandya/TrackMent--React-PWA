@@ -217,8 +217,8 @@ export class LargestRemainderAllocator {
     const weights = [30.0, 20.0, 10.0];
     const raw = weights.map((w) => (t * w) / 60.0);
     const floored = raw.map(Math.floor);
-    let allocated = floored.reduce((a, b) => a + b, 0);
-    let rem = t - allocated;
+    const allocated = floored.reduce((a, b) => a + b, 0);
+    const rem = t - allocated;
 
     const remainders = raw.map((r, i) => ({ index: i, remainder: r - floored[i], priority: i }));
     remainders.sort((a, b) => b.remainder - a.remainder || a.priority - b.priority);
@@ -234,8 +234,8 @@ export class LargestRemainderAllocator {
     const subWeights = [4.0, 3.0, 3.0];
     const subRaw = subWeights.map((w) => (partialTotal * w) / 10.0);
     const subFloored = subRaw.map(Math.floor);
-    let subAllocated = subFloored.reduce((a, b) => a + b, 0);
-    let subRem = partialTotal - subAllocated;
+    const subAllocated = subFloored.reduce((a, b) => a + b, 0);
+    const subRem = partialTotal - subAllocated;
 
     const subRemainders = subRaw.map((r, i) => ({ index: i, remainder: r - subFloored[i], priority: i }));
     subRemainders.sort((a, b) => b.remainder - a.remainder || a.priority - b.priority);
@@ -284,8 +284,8 @@ export class LargestRemainderAllocator {
     const weights = [30.0, 20.0, 20.0, 10.0];
     const raw = weights.map((w) => (coreTotal * w) / 80.0);
     const floored = raw.map(Math.floor);
-    let allocated = floored.reduce((a, b) => a + b, 0);
-    let rem = coreTotal - allocated;
+    const allocated = floored.reduce((a, b) => a + b, 0);
+    const rem = coreTotal - allocated;
 
     const remainders = raw.map((r, i) => ({ index: i, remainder: r - floored[i], priority: i }));
     remainders.sort((a, b) => b.remainder - a.remainder || a.priority - b.priority);
@@ -302,6 +302,58 @@ export class LargestRemainderAllocator {
       poster_ppt: core[3],
       notable_outcomes: notable,
     };
+  }
+
+  /**
+   * Generic Hamilton-Hare largest remainder allocator with priority tie-breaking.
+   */
+  static allocateForCriteria(
+    totalMarks: number,
+    criteria: Array<{ key: string; maxMarks: number; priority?: number; priorityOrder?: number }>
+  ): Record<string, number> {
+    if (criteria.length === 0) return {};
+
+    const totalCapacity = criteria.reduce((acc, c) => acc + Math.max(0, c.maxMarks), 0);
+    if (totalCapacity <= 0) {
+      const zeroed: Record<string, number> = {};
+      for (const c of criteria) zeroed[c.key] = 0;
+      return zeroed;
+    }
+
+    const safeTotal = Number.isFinite(totalMarks) ? totalMarks : 0;
+    const target = Math.max(0, Math.min(Math.round(totalCapacity), Math.round(safeTotal)));
+
+    if (target === 0) {
+      const zeroed: Record<string, number> = {};
+      for (const c of criteria) zeroed[c.key] = 0;
+      return zeroed;
+    }
+    if (target === Math.round(totalCapacity)) {
+      const maxed: Record<string, number> = {};
+      for (const c of criteria) maxed[c.key] = Math.round(c.maxMarks);
+      return maxed;
+    }
+
+    const rows: Array<{ key: string; floorVal: number; remainder: number; priority: number }> = [];
+    let sumFloors = 0;
+
+    criteria.forEach((criterion, index) => {
+      const quota = target * (Math.max(0, criterion.maxMarks) / totalCapacity);
+      const floorVal = Math.floor(quota);
+      const remainder = quota - floorVal;
+      const priority = criterion.priority ?? criterion.priorityOrder ?? index;
+      rows.push({ key: criterion.key, floorVal, remainder, priority });
+      sumFloors += floorVal;
+    });
+
+    const remainingPoints = target - sumFloors;
+    rows.sort((a, b) => b.remainder - a.remainder || a.priority - b.priority);
+
+    const result: Record<string, number> = {};
+    rows.forEach((row, i) => {
+      result[row.key] = row.floorVal + (i < remainingPoints ? 1 : 0);
+    });
+    return result;
   }
 
   /**

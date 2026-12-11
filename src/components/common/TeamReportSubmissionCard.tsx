@@ -12,11 +12,13 @@ import {
   X,
   FileCheck,
 } from 'lucide-react';
-import { TeamModel, TeamReportModel } from '../../types';
+import { TeamModel, TeamReportModel, TeamReportSlot } from '../../types';
 import { TeamService } from '../../services/team.service';
 import { MAX_REPORT_FILE_SIZE_BYTES } from '../../services/supabase';
 import { AppCard } from './AppCard';
 import { SecurePdfViewerModal } from './SecurePdfViewerModal';
+import { formatUserError } from '../../utils/errorSanitizer';
+import { useToast } from '../../context/ToastContext';
 
 interface Props {
   team: TeamModel;
@@ -29,8 +31,9 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
   isLeader = false,
   onUpdated,
 }) => {
+  const { showToast } = useToast();
   const [activeModalSlot, setActiveModalSlot] = useState<{
-    slot: 'primary' | 'supplementary';
+    slot: TeamReportSlot;
     title: string;
     existing?: TeamReportModel;
   } | null>(null);
@@ -39,12 +42,13 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
   const [description, setDescription] = useState('');
   const [isUploading, setIsUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [viewingSlot, setViewingSlot] = useState<string | null>(null);
+  const [viewingSlot, _setViewingSlot] = useState<string | null>(null);
   const [deletingSlot, setDeletingSlot] = useState<string | null>(null);
 
   const reports = team.reports || [];
   const primaryReport = reports.find((r) => r.slot === 'primary');
   const supplementaryReport = reports.find((r) => r.slot === 'supplementary');
+  const tertiaryReport = reports.find((r) => r.slot === 'tertiary');
 
   const formatFileSize = (bytes: number): string => {
     if (!bytes || bytes <= 0) return '0 KB';
@@ -53,7 +57,7 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
     return `${Math.round(bytes / 1024)} KB`;
   };
 
-  const handleOpenModal = (slot: 'primary' | 'supplementary', title: string, existing?: TeamReportModel) => {
+  const handleOpenModal = (slot: TeamReportSlot, title: string, existing?: TeamReportModel) => {
     setSelectedFile(null);
     setDescription(existing?.description || '');
     setErrorMsg(null);
@@ -110,10 +114,11 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
         file: selectedFile,
         description: description.trim(),
       });
+      showToast(`${activeModalSlot.title} uploaded.`, 'success');
       handleCloseModal();
       if (onUpdated) onUpdated();
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to upload report. Please check network and retry.');
+    } catch (err: unknown) {
+      setErrorMsg(formatUserError(err, 'Failed to upload report. Please check network and retry.'));
     } finally {
       setIsUploading(false);
     }
@@ -127,7 +132,7 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
   const handleViewReport = async (report: TeamReportModel) => {
     setActivePdfPreview({
       report,
-      submissionNumber: report.slot === 'primary' ? 1 : 2,
+      submissionNumber: report.slot === 'primary' ? 1 : report.slot === 'supplementary' ? 2 : 3,
     });
   };
 
@@ -139,16 +144,17 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
     setDeletingSlot(report.slot);
     try {
       await TeamService.deleteTeamReport(team.id, report.slot);
+      showToast('Document deleted.', 'info');
       if (onUpdated) onUpdated();
-    } catch (err: any) {
-      alert(err.message || 'Failed to delete report.');
+    } catch (err: unknown) {
+      showToast(formatUserError(err, 'Failed to delete report.'), 'error');
     } finally {
       setDeletingSlot(null);
     }
   };
 
   const renderSlotCard = (
-    slot: 'primary' | 'supplementary',
+    slot: TeamReportSlot,
     title: string,
     badgeText: string,
     isMandatory: boolean,
@@ -353,16 +359,20 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
                 textAlign: 'center',
                 padding: '24px 16px',
                 borderRadius: 12,
-                border: '1px dashed #D5E8EF',
-                background: '#F8FAFC',
+                border: '1px dashed #D1E2EC',
+                background: '#EFF6F9',
                 minHeight: 140,
               }}
             >
-              <UploadCloud size={32} color="#7992A1" style={{ marginBottom: 6 }} />
-              <p style={{ fontSize: 12, color: '#5E788C', margin: '0 0 10px 0' }}>
+              <UploadCloud size={32} color="#6E859A" style={{ marginBottom: 6 }} />
+              <p style={{ fontSize: 12, color: '#48647D', margin: '0 0 10px 0' }}>
                 {isLeader
-                  ? `Upload ${isMandatory ? 'required' : 'optional'} institutional report (PDF, max 10MB)`
-                  : 'Pending submission by Team Lead'}
+                  ? `Upload ${isMandatory ? 'required' : 'optional'} PDF (max 10 MB)`
+                  : slot === 'supplementary'
+                  ? 'No poster uploaded.'
+                  : slot === 'tertiary'
+                  ? 'No conference paper uploaded.'
+                  : 'No document uploaded.'}
               </p>
               {isLeader && (
                 <button
@@ -385,17 +395,18 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
   return (
     <AppCard
       title="Institutional Team Project Reports"
-      subtitle="Official institutional project reports for faculty evaluation and RVCE archiving."
+      subtitle="Official institutional project report, poster, and conference paper slots for RVCE archiving."
     >
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
           gap: 14,
         }}
       >
-        {renderSlotCard('primary', 'Primary Project Report', 'Slot 1 • Core', true, primaryReport)}
-        {renderSlotCard('supplementary', 'Supplementary Material', 'Slot 2 • Appendix', false, supplementaryReport)}
+        {renderSlotCard('primary', 'Project Report (Primary)', 'Slot 1 · Mandatory', true, primaryReport)}
+        {renderSlotCard('supplementary', 'Project Poster (Secondary)', 'Slot 2 · Optional', false, supplementaryReport)}
+        {renderSlotCard('tertiary', 'Conference Paper (Tertiary)', 'Slot 3 · Optional', false, tertiaryReport)}
       </div>
 
       {/* Upload / Replace Modal */}

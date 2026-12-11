@@ -1,7 +1,27 @@
 import React, { useState, useMemo } from 'react';
-import { BookOpen, Search, X, ChevronDown, ChevronRight, ArrowRight } from 'lucide-react';
+import {
+  BarChart3,
+  BookOpen,
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  ArrowRight,
+  Search,
+  TrendingUp,
+  X,
+} from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { MentorCommandCatalogue } from '../../utils/mentorCommandCatalogue';
+
+const CATEGORY_ICONS: Record<string, React.ReactNode> = {
+  'bar-chart': <BarChart3 className="w-3.5 h-3.5 text-[#0B4D88]" />,
+  'file-text': <FileText className="w-3.5 h-3.5 text-[#0B4D88]" />,
+  calendar: <Calendar className="w-3.5 h-3.5 text-[#0B4D88]" />,
+  'trending-up': <TrendingUp className="w-3.5 h-3.5 text-[#0B4D88]" />,
+  'check-circle': <CheckCircle2 className="w-3.5 h-3.5 text-[#328F81]" />,
+};
 
 interface MentorCommandsGuideProps {
   isOpen: boolean;
@@ -92,10 +112,8 @@ export const MentorCommandsGuide: React.FC<MentorCommandsGuideProps> = ({
                     className="w-full px-4 py-3 flex items-center justify-between bg-[#F8FAFC] hover:bg-[#EFF6FF]/60 transition-colors"
                   >
                     <div className="flex items-center gap-2 text-xs font-bold text-[#0A2540]">
-                      <BookOpen className="w-3.5 h-3.5 text-[#1D63ED]" />
-                      <span>
-                        {cat.icon} {cat.title}
-                      </span>
+                      {CATEGORY_ICONS[cat.icon] || <BookOpen className="w-3.5 h-3.5 text-[#0B4D88]" />}
+                      <span>{cat.title}</span>
                     </div>
                     {isOpenCat ? (
                       <ChevronDown className="w-4 h-4 text-slate-400" />

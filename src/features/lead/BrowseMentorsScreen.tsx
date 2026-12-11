@@ -24,6 +24,7 @@ import { AppCard } from '../../components/common/AppCard';
 import { Modal } from '../../components/common/Modal';
 import { ProfileViewSheet } from '../../components/common/ProfileViewSheet';
 import { MascotCompanionBanner } from '../../components/mascot/MascotCompanionBanner';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 const BRANCH_FILTERS = [
   { code: 'CSE', label: 'CSE', keywords: ['cse', 'computer science'] },
@@ -91,9 +92,9 @@ export const BrowseMentorsScreen: React.FC = () => {
       setTargetMentor(null);
       setRequestMessage('');
       await loadData();
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error sending mentor request:', e);
-      showToast(e?.message || 'Could not send request.', 'error');
+      showToast(formatUserError(e, 'Could not send request.'), 'error');
     } finally {
       setSending(false);
     }
@@ -106,13 +107,57 @@ export const BrowseMentorsScreen: React.FC = () => {
       await TeamService.cancelMentorRequest(team.id, mentorId);
       showToast(`Cancelled mentorship request to Prof. ${mentorName || 'Faculty'}.`, 'info');
       await loadData();
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error cancelling request:', e);
-      showToast(e?.message || 'Could not cancel request.', 'error');
+      showToast(formatUserError(e, 'Could not cancel request.'), 'error');
     } finally {
       setCancellingId(null);
     }
   };
+
+  // Filter mentors with memoization (must run unconditionally before early returns)
+  const filteredMentors = useMemo(() => {
+    return mentors.filter((m) => {
+      // Branch filter
+      if (selectedBranch) {
+        const opt = BRANCH_FILTERS.find((b) => b.code === selectedBranch);
+        const dept = (m.department || '').toLowerCase();
+        const branch = (m.branch || '').toLowerCase();
+        const codeMatch = dept.includes(selectedBranch.toLowerCase()) || branch.includes(selectedBranch.toLowerCase());
+        const kwMatch = opt ? opt.keywords.some((kw) => dept.includes(kw) || branch.includes(kw)) : false;
+        if (!codeMatch && !kwMatch) return false;
+      }
+
+      // Search query
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const name = (m.fullName || '').toLowerCase();
+        const code = (m.facultyCode || '').toLowerCase();
+        const email = (m.email || '').toLowerCase();
+        const dept = (m.department || '').toLowerCase();
+        return name.includes(q) || code.includes(q) || email.includes(q) || dept.includes(q);
+      }
+
+      return true;
+    });
+  }, [mentors, selectedBranch, searchQuery]);
+
+  // Pre-index pending mentor requests into an O(1) Map by mentorId
+  const pendingReqByMentorId = useMemo(() => {
+    const map = new Map<string, MentorRequestModel>();
+    for (let i = 0; i < sentRequests.length; i++) {
+      const r = sentRequests[i];
+      if (r.status === 'PENDING') {
+        map.set(r.mentorId, r);
+      }
+    }
+    return map;
+  }, [sentRequests]);
+
+  const pendingMentorRequests = useMemo(
+    () => sentRequests.filter((r) => r.status === 'PENDING'),
+    [sentRequests]
+  );
 
   // If already assigned
   if (team?.mentorId) {
@@ -165,50 +210,6 @@ export const BrowseMentorsScreen: React.FC = () => {
       </div>
     );
   }
-
-  // Filter mentors with memoization
-  const filteredMentors = useMemo(() => {
-    return mentors.filter((m) => {
-      // Branch filter
-      if (selectedBranch) {
-        const opt = BRANCH_FILTERS.find((b) => b.code === selectedBranch);
-        const dept = (m.department || '').toLowerCase();
-        const branch = (m.branch || '').toLowerCase();
-        const codeMatch = dept.includes(selectedBranch.toLowerCase()) || branch.includes(selectedBranch.toLowerCase());
-        const kwMatch = opt ? opt.keywords.some((kw) => dept.includes(kw) || branch.includes(kw)) : false;
-        if (!codeMatch && !kwMatch) return false;
-      }
-
-      // Search query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const name = (m.fullName || '').toLowerCase();
-        const code = (m.facultyCode || '').toLowerCase();
-        const email = (m.email || '').toLowerCase();
-        const dept = (m.department || '').toLowerCase();
-        return name.includes(q) || code.includes(q) || email.includes(q) || dept.includes(q);
-      }
-
-      return true;
-    });
-  }, [mentors, selectedBranch, searchQuery]);
-
-  // Pre-index pending mentor requests into an O(1) Map by mentorId
-  const pendingReqByMentorId = useMemo(() => {
-    const map = new Map<string, MentorRequestModel>();
-    for (let i = 0; i < sentRequests.length; i++) {
-      const r = sentRequests[i];
-      if (r.status === 'PENDING') {
-        map.set(r.mentorId, r);
-      }
-    }
-    return map;
-  }, [sentRequests]);
-
-  const pendingMentorRequests = useMemo(
-    () => sentRequests.filter((r) => r.status === 'PENDING'),
-    [sentRequests]
-  );
 
   return (
     <div style={{ minHeight: '100vh', padding: '24px 16px', display: 'flex', justifyContent: 'center' }}>

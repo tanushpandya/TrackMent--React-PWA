@@ -95,16 +95,16 @@ export const Modal: React.FC<ModalProps> = ({
         aria-modal="true"
         aria-labelledby="modal-title"
         style={{ maxWidth }}
-        className="w-full max-h-[90vh] flex flex-col bg-white rounded-xl border border-[#D6E4EE] shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+        className="w-full max-h-[90vh] flex flex-col bg-white dark:bg-[#122134] rounded-2xl border border-[#D1E2EC] dark:border-[#253B56] shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
       >
         {/* Modal Header */}
-        <div className="px-5 py-4 flex items-start justify-between gap-4 border-b border-slate-100">
+        <div className="px-5 py-4 flex items-start justify-between gap-4 border-b border-[#E5EEF4] dark:border-[#253B56]">
           <div className="min-w-0">
-            <h3 id="modal-title" className="text-[15.5px] font-bold text-[#0A2540] leading-snug">
+            <h3 id="modal-title" className="text-[15.5px] font-bold text-[#102F48] dark:text-[#E7F0F7] leading-snug">
               {title}
             </h3>
             {subtitle && (
-              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+              <p className="text-xs text-[#48647D] dark:text-[#A9BDD0] mt-0.5 leading-relaxed">
                 {subtitle}
               </p>
             )}
@@ -114,20 +114,20 @@ export const Modal: React.FC<ModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="w-8 h-8 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 flex items-center justify-center text-slate-500 hover:text-[#0A2540] transition-colors shrink-0"
+            className="w-8 h-8 rounded-lg border border-[#D1E2EC] dark:border-[#253B56] bg-white dark:bg-[#182B42] hover:bg-slate-50 dark:hover:bg-[#1E3550] flex items-center justify-center text-[#48647D] dark:text-[#A9BDD0] hover:text-[#102F48] dark:hover:text-[#E7F0F7] transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Modal Body */}
-        <div className="px-5 py-4 overflow-y-auto flex-1">
+        <div className="px-5 py-4 overflow-y-auto flex-1 text-[#102F48] dark:text-[#E7F0F7]">
           {children}
         </div>
 
         {/* Optional Modal Footer */}
         {footer && (
-          <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2">
+          <div className="px-5 py-3.5 border-t border-[#E5EEF4] dark:border-[#253B56] bg-slate-50/70 dark:bg-[#0F1C2C] flex items-center justify-end gap-2">
             {footer}
           </div>
         )}

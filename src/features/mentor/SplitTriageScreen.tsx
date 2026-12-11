@@ -11,6 +11,7 @@ import {
   FileCheck,
   Users,
   Eye,
+  Check,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -24,6 +25,7 @@ import { StatusPill } from '../../components/common/StatusPill';
 import { Modal } from '../../components/common/Modal';
 import { ContributionDetailSheet } from '../../components/common/ContributionDetailSheet';
 import { FeedbackModal } from './FeedbackModal';
+import { MentorAiFloatingMascot } from '../../components/mentor/MentorAiFloatingMascot';
 import { formatUserError } from '../../utils/errorSanitizer';
 
 export const SplitTriageScreen: React.FC = () => {
@@ -456,9 +458,13 @@ export const SplitTriageScreen: React.FC = () => {
                               fontSize: '12px',
                               fontWeight: 700,
                               cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
                             }}
                           >
-                            Approve ✓
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Approve</span>
                           </button>
                         </div>
                       </div>
@@ -649,6 +655,8 @@ export const SplitTriageScreen: React.FC = () => {
         teamName={inspectSub?.team.teamName}
         onDeleted={loadTriageData}
       />
+
+      <MentorAiFloatingMascot />
     </div>
   );
 };

@@ -21,6 +21,7 @@ import { TeamInvitationModel, LeadTransferRequestModel } from '../../types';
 import { AppCard } from '../../components/common/AppCard';
 import { Modal } from '../../components/common/Modal';
 import { MascotCompanionBanner } from '../../components/mascot/MascotCompanionBanner';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 export const TeamInvitationsModal: React.FC = () => {
   const { user, refreshProfile } = useAuth();
@@ -70,8 +71,8 @@ export const TeamInvitationsModal: React.FC = () => {
       } else {
         await loadData();
       }
-    } catch (e: any) {
-      showToast(e?.message || 'Could not process invitation response.', 'error');
+    } catch (e: unknown) {
+      showToast(formatUserError(e, 'Could not process invitation response.'), 'error');
     } finally {
       setIsActing(false);
     }
@@ -90,8 +91,8 @@ export const TeamInvitationsModal: React.FC = () => {
       } else {
         await loadData();
       }
-    } catch (e: any) {
-      showToast(e?.message || 'Could not process lead transfer.', 'error');
+    } catch (e: unknown) {
+      showToast(formatUserError(e, 'Could not process lead transfer.'), 'error');
     } finally {
       setIsActing(false);
     }

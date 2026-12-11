@@ -3,6 +3,7 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
   Search,
   Check,
+  X,
   Loader2,
   Users,
   ArrowUpDown,
@@ -229,10 +230,11 @@ export const BrowseStudentsScreen: React.FC = () => {
             {query && (
               <button
                 type="button"
+                aria-label="Clear search"
                 onClick={() => setQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
               >
-                ✕
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -245,13 +247,20 @@ export const BrowseStudentsScreen: React.FC = () => {
                 setOnlyLookingForTeam((v) => !v);
                 setVisibleLimit(PAGE_SIZE);
               }}
-              className={`h-9 px-3 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors ${
+              className={`h-9 px-3 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors inline-flex items-center gap-1 ${
                 onlyLookingForTeam
                   ? 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]'
                   : 'bg-white text-slate-600 border-[#D6E4EE]'
               }`}
             >
-              {onlyLookingForTeam ? '✓ Looking for Team' : 'All Students'}
+              {onlyLookingForTeam ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Looking for Team</span>
+                </>
+              ) : (
+                'All Students'
+              )}
             </button>
 
             {/* Sort Dropdown */}
@@ -404,13 +413,20 @@ export const BrowseStudentsScreen: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleToggleCreationSelect(student)}
-                        className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-all ${
+                        className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-all inline-flex items-center gap-1 ${
                           isSelected
                             ? 'bg-[#15803D] text-white border-[#15803D]'
                             : 'border-[#D6E4EE] bg-white text-[#1D63ED] hover:bg-[#EFF6FF]'
                         }`}
                       >
-                        {isSelected ? 'Selected ✓' : '+ Select'}
+                        {isSelected ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Selected</span>
+                          </>
+                        ) : (
+                          '+ Select'
+                        )}
                       </button>
                     ) : pendingInvite ? (
                       <button

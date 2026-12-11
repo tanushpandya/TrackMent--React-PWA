@@ -8,6 +8,8 @@ import {
   Eye,
   ShieldCheck,
   Clock,
+  Check,
+  X,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
@@ -342,9 +344,10 @@ export const ReviewContributionsScreen: React.FC = () => {
                             setReviewTarget(c);
                             setVerdict('CONFIRMED');
                           }}
-                          className="h-8 px-3.5 rounded-lg bg-[#15803D] hover:bg-emerald-800 text-white text-xs font-semibold shadow-xs transition-colors"
+                          className="h-8 px-3.5 rounded-lg bg-[#15803D] hover:bg-emerald-800 text-white text-xs font-semibold shadow-xs transition-colors inline-flex items-center gap-1"
                         >
-                          Verify &amp; Accept ✓
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Verify &amp; Accept</span>
                         </button>
                         <button
                           type="button"
@@ -374,8 +377,8 @@ export const ReviewContributionsScreen: React.FC = () => {
               <h3 className="text-sm font-bold text-[#0A2540]">
                 {verdict === 'CONFIRMED' ? 'Verify Deliverable' : 'Request Deliverable Updates'}
               </h3>
-              <button type="button" onClick={() => setReviewTarget(null)} className="text-slate-400 hover:text-slate-600">
-                ✕
+              <button type="button" onClick={() => setReviewTarget(null)} aria-label="Close modal" className="text-slate-400 hover:text-slate-600 p-1">
+                <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleReviewSubmit} className="p-5 space-y-3">

@@ -13,6 +13,8 @@ import { RouteLoadingSpinner } from '../components/common/RouteLoadingSpinner';
 import { LoginScreen } from '../features/auth/LoginScreen';
 
 // Code-split dynamic routes - loaded on-demand
+const LoginCallbackScreen = lazy(() => import('../features/auth/LoginCallbackScreen').then(m => ({ default: m.LoginCallbackScreen })));
+const AdminPortalScreen = lazy(() => import('../features/admin/AdminPortalScreen').then(m => ({ default: m.AdminPortalScreen })));
 const StudentProfileScreen = lazy(() => import('../features/auth/StudentProfileScreen').then(m => ({ default: m.StudentProfileScreen })));
 const FacultyProfileScreen = lazy(() => import('../features/auth/FacultyProfileScreen').then(m => ({ default: m.FacultyProfileScreen })));
 const SetPasswordScreen = lazy(() => import('../features/auth/SetPasswordScreen').then(m => ({ default: m.SetPasswordScreen })));
@@ -58,16 +60,17 @@ const UserManualScreen = lazy(() => import('../features/docs/UserManualScreen').
 
 /** Root redirect helper based on role */
 const RootRedirect: React.FC = () => {
-  const { status, user, profile, isMentor, isLead } = useAuth();
+  const { status, user, profile, isAdmin, isMentor, isLead } = useAuth();
   const { team } = useTeam();
   if (status === 'loading') return null;
   if (status === 'guest' || !user) return <Navigate to="/home" replace />;
+  if (isAdmin) return <Navigate to="/admin" replace />;
   if (status === 'newUser') {
     const detected = AuthService.detectEmailRole(user?.email);
     return <Navigate to={detected === 'MENTOR' ? '/profile/faculty' : '/profile/student'} replace />;
   }
   if (!profile) return <Navigate to="/login" replace />;
-  if (isMentor) return <Navigate to="/mentor/dashboard" replace />;
+  if (isMentor || profile.role === 'MENTOR') return <Navigate to="/mentor/dashboard" replace />;
   const isLeader = Boolean(isLead || (team && team.leaderId === profile.id) || profile.role === 'TEAM_LEAD');
   if (isLeader) return <Navigate to="/lead/dashboard" replace />;
   return <Navigate to="/student/dashboard" replace />;
@@ -75,13 +78,15 @@ const RootRedirect: React.FC = () => {
 
 /** 404 Not Found Page */
 const NotFoundPage: React.FC = () => {
-  const { profile, isMentor, isLead } = useAuth();
+  const { profile, isAdmin, isMentor, isLead } = useAuth();
   const { team } = useTeam();
   const navigate = useNavigate();
   const location = useLocation();
 
   const isLeader = Boolean(isLead || (team && profile && team.leaderId === profile.id) || profile?.role === 'TEAM_LEAD');
-  const homeRoute = profile
+  const homeRoute = isAdmin
+    ? '/admin'
+    : profile
     ? isMentor
       ? '/mentor/dashboard'
       : isLeader
@@ -168,6 +173,24 @@ export const router = createBrowserRouter([
     element: <LoginScreen />,
   },
   {
+    path: '/login-callback',
+    element: (
+      <Suspense fallback={<RouteLoadingSpinner />}>
+        <LoginCallbackScreen />
+      </Suspense>
+    ),
+  },
+  {
+    path: '/admin',
+    element: (
+      <ProtectedRoute allowedRoles={['ADMIN']}>
+        <Suspense fallback={<RouteLoadingSpinner />}>
+          <AdminPortalScreen />
+        </Suspense>
+      </ProtectedRoute>
+    ),
+  },
+  {
     path: '/profile/student',
     element: (
       <ProtectedRoute>
@@ -199,6 +222,14 @@ export const router = createBrowserRouter([
   },
   {
     path: '/manual',
+    element: (
+      <Suspense fallback={<RouteLoadingSpinner />}>
+        <UserManualScreen />
+      </Suspense>
+    ),
+  },
+  {
+    path: '/user-manual',
     element: (
       <Suspense fallback={<RouteLoadingSpinner />}>
         <UserManualScreen />

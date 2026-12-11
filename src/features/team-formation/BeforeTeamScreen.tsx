@@ -19,6 +19,7 @@ import { TeamService } from '../../services/team.service';
 import { TeamInvitationModel } from '../../types';
 import { AppCard } from '../../components/common/AppCard';
 import { MascotCompanionBanner } from '../../components/mascot/MascotCompanionBanner';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 export const BeforeTeamScreen: React.FC = () => {
   const { user, profile, refreshProfile } = useAuth();
@@ -66,8 +67,8 @@ export const BeforeTeamScreen: React.FC = () => {
       } else {
         await loadInvitations();
       }
-    } catch (e: any) {
-      showToast(e?.message || 'Could not respond to invitation.', 'error');
+    } catch (e: unknown) {
+      showToast(formatUserError(e, 'Could not respond to invitation.'), 'error');
     } finally {
       setRespondingId(null);
     }

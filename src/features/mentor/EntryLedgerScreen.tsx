@@ -454,8 +454,8 @@ export const EntryLedgerScreen: React.FC = () => {
           <div className="surface-card rounded-xl max-w-lg w-full overflow-hidden shadow-modal">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <h3 className="text-base font-bold text-[#0A2540]">Log Consultation Meeting</h3>
-              <button type="button" onClick={() => setIsLogModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                ✕
+              <button type="button" onClick={() => setIsLogModalOpen(false)} aria-label="Close modal" className="text-slate-400 hover:text-slate-600 p-1">
+                <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleLogMeetingSubmit} className="p-5 space-y-3.5">
@@ -498,13 +498,23 @@ export const EntryLedgerScreen: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setAttendanceMap((prev) => ({ ...prev, [m.id]: !isPresent }))}
-                          className={`h-6 px-2.5 rounded text-[11px] font-semibold border transition-colors ${
+                          className={`h-6 px-2.5 rounded text-[11px] font-semibold border transition-colors inline-flex items-center gap-1 ${
                             isPresent
                               ? 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]'
                               : 'bg-[#FFF1F2] text-[#BE123C] border-[#FECDD3]'
                           }`}
                         >
-                          {isPresent ? 'Present ✓' : 'Absent ✗'}
+                          {isPresent ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              <span>Present</span>
+                            </>
+                          ) : (
+                            <>
+                              <X className="w-3 h-3" />
+                              <span>Absent</span>
+                            </>
+                          )}
                         </button>
                       </div>
                     );

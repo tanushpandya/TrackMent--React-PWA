@@ -306,26 +306,41 @@ export class TeamService {
     teamName: string;
     projectTitle: string;
     projectGist: string;
+    abstractText?: string;
+    objectives?: string;
     theme: string;
+    projectCategory?: string;
     branch: string;
     invitees?: ProfileModel[];
+    onInviteWarning?: (msg: string) => void;
   }): Promise<TeamModel> {
     const leaderId = data.leaderId || (await supabase.auth.getUser()).data.user?.id;
     if (!leaderId) throw new Error('Not signed in');
 
     const teamCode = generateSecureTeamCode();
 
+    const insertPayload: Record<string, unknown> = {
+      team_code: teamCode,
+      team_name: data.teamName,
+      project_title: data.projectTitle,
+      project_gist: data.projectGist,
+      theme: data.theme,
+      branch: data.branch,
+      leader_id: leaderId,
+    };
+    if (data.abstractText !== undefined && data.abstractText.trim()) {
+      insertPayload.abstract = data.abstractText.trim();
+    }
+    if (data.objectives !== undefined && data.objectives.trim()) {
+      insertPayload.objectives = data.objectives.trim();
+    }
+    if (data.projectCategory !== undefined && data.projectCategory.trim()) {
+      insertPayload.project_category = data.projectCategory.trim();
+    }
+
     const { data: created, error } = await supabase
       .from('teams')
-      .insert({
-        team_code: teamCode,
-        team_name: data.teamName,
-        project_title: data.projectTitle,
-        project_gist: data.projectGist,
-        theme: data.theme,
-        branch: data.branch,
-        leader_id: leaderId,
-      })
+      .insert(insertPayload)
       .select()
       .single();
 
@@ -339,7 +354,12 @@ export class TeamService {
       for (const inv of data.invitees) {
         try {
           await this.sendInvitation(team.id, inv.id);
-        } catch (_) {}
+        } catch (invErr: unknown) {
+          const msg =
+            (invErr as { message?: string } | null)?.message ||
+            `Could not invite ${inv.fullName}.`;
+          data.onInviteWarning?.(`${inv.fullName}: ${msg}`);
+        }
       }
     }
 
@@ -354,6 +374,7 @@ export class TeamService {
     branch: string;
     abstractText?: string;
     objectives?: string;
+    projectCategory?: string;
   }): Promise<void> {
     fastCache.invalidate(`team_${data.teamId}`);
     fastCache.invalidate('my_team_');
@@ -367,7 +388,15 @@ export class TeamService {
       p_theme: data.theme || null,
     });
 
-    if (!rpcError) return;
+    if (!rpcError) {
+      if (data.projectCategory) {
+        await supabase
+          .from('teams')
+          .update({ project_category: data.projectCategory })
+          .eq('id', data.teamId);
+      }
+      return;
+    }
 
     if (
       rpcError.code === 'PGRST202' ||
@@ -384,6 +413,7 @@ export class TeamService {
           branch: data.branch,
           abstract: data.abstractText || null,
           objectives: data.objectives || null,
+          ...(data.projectCategory ? { project_category: data.projectCategory } : {}),
           updated_at: new Date().toISOString(),
         })
         .eq('id', data.teamId)
@@ -1407,7 +1437,7 @@ export class TeamService {
 
   static async uploadTeamReport(params: {
     teamId: number;
-    slot: 'primary' | 'supplementary';
+    slot: 'primary' | 'supplementary' | 'tertiary';
     file: File;
     description: string;
   }): Promise<TeamReportModel> {
@@ -1503,7 +1533,7 @@ export class TeamService {
     return newReport;
   }
 
-  static async deleteTeamReport(teamId: number, slot: 'primary' | 'supplementary'): Promise<void> {
+  static async deleteTeamReport(teamId: number, slot: 'primary' | 'supplementary' | 'tertiary'): Promise<void> {
     const user = (await supabase.auth.getUser()).data.user;
     if (!user) throw new Error('Not authenticated');
 
@@ -1579,7 +1609,12 @@ export class TeamService {
       abstractText: raw.abstract || raw.project_abstract,
       objectives: raw.objectives || raw.project_objectives,
       theme: raw.theme || '',
+      projectCategory: raw.project_category || raw.projectCategory,
       branch: raw.branch || '',
+      batch: raw.batch != null ? String(raw.batch) : undefined,
+      semester: raw.semester != null ? Number(raw.semester) : undefined,
+      isRecruiting: raw.is_recruiting ?? raw.isRecruiting,
+      maxSize: raw.max_size != null ? Number(raw.max_size) : undefined,
       leaderId: raw.leader_id || '',
       mentorId: raw.mentor_id,
       currentProgressPct: Number(raw.current_progress_pct || 0),

@@ -1,4 +1,4 @@
-export type Role = 'STUDENT' | 'TEAM_LEAD' | 'MENTOR';
+export type Role = 'STUDENT' | 'TEAM_LEAD' | 'MENTOR' | 'ADMIN';
 
 export interface ProfileModel {
   id: string;
@@ -13,6 +13,7 @@ export interface ProfileModel {
   interests: string[];
   department?: string;
   facultyCode?: string;
+  isUsnLocked?: boolean;
   privacyAccepted?: boolean;
   ageOrGuardianVerified?: boolean;
   emailBroadcastsEnabled?: boolean;
@@ -21,8 +22,10 @@ export interface ProfileModel {
   updatedAt?: string;
 }
 
+export type TeamReportSlot = 'primary' | 'supplementary' | 'tertiary';
+
 export interface TeamReportModel {
-  slot: 'primary' | 'supplementary';
+  slot: TeamReportSlot;
   fileName: string;
   storagePath: string;
   fileSizeBytes: number;
@@ -40,7 +43,12 @@ export interface TeamModel {
   abstractText?: string;
   objectives?: string;
   theme: string;
+  projectCategory?: string;
   branch: string;
+  batch?: string;
+  semester?: number;
+  isRecruiting?: boolean;
+  maxSize?: number;
   leaderId: string;
   mentorId?: string | null;
   currentProgressPct: number;

@@ -30,6 +30,8 @@ import {
 import { StorageService } from '../../services/storage.service';
 import { ContributionService } from '../../services/contribution.service';
 import { TeamService } from '../../services/team.service';
+import { useEffectiveEvaluationConfig } from '../../hooks/useEvaluationConfigs';
+import { PhaseConfigModel } from '../../types/evaluationConfig';
 import { AppCard } from '../../components/common/AppCard';
 import { SecurePdfViewerModal } from '../../components/common/SecurePdfViewerModal';
 import { sanitizeExternalUrl } from '../../utils/url';
@@ -60,7 +62,7 @@ function formatDate(iso: string): string {
   }
 }
 
-export type PhaseNumber = 1 | 2 | 3;
+export type PhaseNumber = number;
 
 // Unambiguous Phase Word Boundary Patterns
 const P3_REGEX = /\b(phase\s*3|phase\s*iii|p3|final\s*demo|final\s*prototype|final\s*evaluation|final\s*report|final\s*presentation)\b/i;
@@ -76,13 +78,84 @@ export interface ClassifiedDeliverable {
 }
 
 /**
- * Classifies a submission into Phase 1, Phase 2, or Phase 3.
- * Prioritizes:
- * 1. Explicit submission property if stored.
- * 2. Unambiguous phase labels (Phase 3 -> Phase 2 -> Phase 1).
- * 3. Date window fallback if approved schedule exists.
- * 4. Surfaces ambiguous or unassigned records without corrupting metrics.
+ * Classifies a submission into a configured Phase (1..N) or falls back to canonical 1/2/3.
  */
+export function classifyDeliverableForPhases(
+  c: ContributionModel,
+  phases: PhaseConfigModel[]
+): ClassifiedDeliverable {
+  const maxPhase = Math.max(1, phases.length);
+  const explicitPhase = Number((c as any).phase ?? (c as any).phaseNumber ?? (c as any).phase_number);
+  if (Number.isInteger(explicitPhase) && explicitPhase >= 1 && explicitPhase <= maxPhase) {
+    return {
+      contribution: c,
+      phase: explicitPhase,
+      reason: 'EXPLICIT_PROPERTY',
+      isAmbiguous: false,
+    };
+  }
+
+  const text = `${c.title || ''} ${c.description || ''}`;
+  const matchedNums = new Set<number>();
+  for (const ph of phases) {
+    const pRe = new RegExp(`\\bphase\\s*${ph.phaseNumber}\\b|\\bp${ph.phaseNumber}\\b`, 'i');
+    if (pRe.test(text)) matchedNums.add(ph.phaseNumber);
+  }
+  if (P3_REGEX.test(text) && maxPhase >= 3) matchedNums.add(3);
+  if (P2_REGEX.test(text) && maxPhase >= 2) matchedNums.add(2);
+  if (P1_REGEX.test(text)) matchedNums.add(1);
+
+  if (matchedNums.size === 1) {
+    return {
+      contribution: c,
+      phase: Array.from(matchedNums)[0],
+      reason: 'LABEL',
+      isAmbiguous: false,
+    };
+  }
+  if (matchedNums.size > 1) {
+    const chosen = Math.max(...Array.from(matchedNums));
+    return {
+      contribution: c,
+      phase: chosen,
+      reason: 'LABEL',
+      isAmbiguous: true,
+      ambiguityReason: 'Contains conflicting milestone labels',
+    };
+  }
+
+  if (c.createdAt && phases.length > 0) {
+    const cTime = Date.parse(c.createdAt);
+    if (!Number.isNaN(cTime)) {
+      for (const ph of phases) {
+        const endMs = Date.parse(ph.endDate);
+        if (!Number.isNaN(endMs) && cTime <= endMs) {
+          return {
+            contribution: c,
+            phase: ph.phaseNumber,
+            reason: 'DATE_WINDOW',
+            isAmbiguous: false,
+          };
+        }
+      }
+      return {
+        contribution: c,
+        phase: phases[phases.length - 1].phaseNumber,
+        reason: 'DATE_WINDOW',
+        isAmbiguous: false,
+      };
+    }
+  }
+
+  return {
+    contribution: c,
+    phase: phases[0]?.phaseNumber ?? 1,
+    reason: 'UNASSIGNED',
+    isAmbiguous: true,
+    ambiguityReason: 'No milestone label or valid submission date',
+  };
+}
+
 export function classifyDeliverable(
   c: ContributionModel,
   p1End: Date | null,
@@ -107,7 +180,6 @@ export function classifyDeliverable(
 
   const matchCount = (isP1 ? 1 : 0) + (isP2 ? 1 : 0) + (isP3 ? 1 : 0);
   if (matchCount > 1) {
-    // Conflicting labels present in same text
     const chosenPhase: PhaseNumber = isP3 ? 3 : isP2 ? 2 : 1;
     return {
       contribution: c,
@@ -142,7 +214,6 @@ export function classifyDeliverable(
     }
   }
 
-  // 4. Default fallback when no label or valid date exists
   return {
     contribution: c,
     phase: 1,
@@ -287,49 +358,34 @@ export const MentorGanttChart: React.FC<Props> = ({
     };
   }, [selectedContribution]);
 
-  // Institutional Milestone Calculation with Asia/Kolkata timezone and canonical academic calendar
-  const { milestones, scheduleUnavailable, rawDeliverables } = useMemo(() => {
+  const { config: evalConfig } = useEffectiveEvaluationConfig({
+    branch: activeTeam?.branch,
+    semester: activeTeam?.semester,
+    projectCategory: activeTeam?.projectCategory,
+  });
+
+  // Dynamic Scoped Evaluation Timeline Calculation
+  const { milestones, scheduleUnavailable, todayFraction } = useMemo(() => {
     if (!activeTeam) {
-      return { milestones: [], scheduleUnavailable: true, rawDeliverables: [] };
+      return { milestones: [], scheduleUnavailable: true, rawDeliverables: [], todayFraction: null as number | null };
     }
 
-    // Canonical Institutional Calendar Schedule (RVCE Experiential Learning 2026)
-    // Phase 1: 7th Sept 2026 to 30th Sept 2026
-    // Phase 2: 1st Oct 2026 to 30th Oct 2026
-    // Phase 3: 31st Oct 2026 to 3rd Dec 2026
-    const p1Start = new Date('2026-09-07T00:00:00+05:30');
-    const p1End = new Date('2026-09-30T23:59:59.999+05:30');
-    const p2Start = new Date('2026-10-01T00:00:00+05:30');
-    const p2End = new Date('2026-10-30T23:59:59.999+05:30');
-    const p3Start = new Date('2026-10-31T00:00:00+05:30');
-    const p3End = new Date('2026-12-03T23:59:59.999+05:30');
-    const isScheduleAvailable = true;
-
-    const p1Contribs: ContributionModel[] = [];
-    const p2Contribs: ContributionModel[] = [];
-    const p3Contribs: ContributionModel[] = [];
+    const phases = evalConfig.phases;
+    const isScheduleAvailable = phases.length > 0;
+    const contribsByPhase = new Map<number, ContributionModel[]>();
+    phases.forEach((p) => contribsByPhase.set(p.phaseNumber, []));
     const classifiedList: ClassifiedDeliverable[] = [];
 
-    // Classify each contribution using prioritized unambiguous logic
     for (let i = 0; i < contributions.length; i++) {
       const c = contributions[i];
-      const classified = classifyDeliverable(
-        c,
-        p1End,
-        p2End
-      );
+      const classified = classifyDeliverableForPhases(c, phases);
       classifiedList.push(classified);
-
-      if (classified.phase === 1) {
-        p1Contribs.push(c);
-      } else if (classified.phase === 2) {
-        p2Contribs.push(c);
-      } else {
-        p3Contribs.push(c);
-      }
+      const bucket = contribsByPhase.get(classified.phase) ?? contribsByPhase.get(phases[0]?.phaseNumber ?? 1);
+      bucket?.push(c);
     }
 
     const now = new Date();
+    const nowTime = now.getTime();
 
     const derivePhaseStatus = (
       start: Date,
@@ -341,70 +397,52 @@ export const MentorGanttChart: React.FC<Props> = ({
         if (contribs[j].status === 'CONFIRMED') confirmedCount++;
       }
 
-      if (!isScheduleAvailable) {
+      if (!isScheduleAvailable || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
         return confirmedCount >= 2 ? 'COMPLETED' : 'IN_PROGRESS';
       }
 
-      const nowTime = now.getTime();
-      const endTime = end.getTime();
-      const startTime = start.getTime();
-
-      if (nowTime > endTime) {
-        // Deadline passed
+      if (nowTime > end.getTime()) {
         return confirmedCount >= 2 ? 'COMPLETED' : 'OVERDUE';
       }
-      if (nowTime >= startTime && nowTime <= endTime) {
-        // Active calendar window
-        return 'IN_PROGRESS';
+      if (nowTime >= start.getTime() && nowTime <= end.getTime()) {
+        return confirmedCount >= 2 ? 'COMPLETED' : 'IN_PROGRESS';
       }
-      if (nowTime < startTime) {
-        return 'PENDING';
-      }
-      return 'IN_PROGRESS';
+      return 'PENDING';
     };
 
-    const milestoneList: MilestoneModel[] = [
-      {
-        id: 'phase_1',
-        phaseNumber: 1,
-        title: 'Phase 1: Synopsis & Formulation',
-        description: 'Problem Definition, Literature Review, Architecture & Scope (Max 40M)',
-        weightPct: 20,
-        plannedStartDate: isScheduleAvailable ? p1Start.toISOString() : '',
-        plannedEndDate: isScheduleAvailable ? p1End.toISOString() : '',
-        status: derivePhaseStatus(p1Start, p1End, p1Contribs),
-        contributions: p1Contribs,
-      },
-      {
-        id: 'phase_2',
-        phaseNumber: 2,
-        title: 'Phase 2: Milestone Review',
-        description: 'Project Execution, Implementation, Tools & Partial Results (Max 60M)',
-        weightPct: 30,
-        plannedStartDate: isScheduleAvailable ? p2Start.toISOString() : '',
-        plannedEndDate: isScheduleAvailable ? p2End.toISOString() : '',
-        status: derivePhaseStatus(p2Start, p2End, p2Contribs),
-        contributions: p2Contribs,
-      },
-      {
-        id: 'phase_3',
-        phaseNumber: 3,
-        title: 'Phase 3: Final Demo & Evaluation',
-        description: 'Prototype Demonstration, Results, Final Report & Presentation (Max 100M)',
-        weightPct: 50,
-        plannedStartDate: isScheduleAvailable ? p3Start.toISOString() : '',
-        plannedEndDate: isScheduleAvailable ? p3End.toISOString() : '',
-        status: derivePhaseStatus(p3Start, p3End, p3Contribs),
-        contributions: p3Contribs,
-      },
-    ];
+    const milestoneList: MilestoneModel[] = phases.map((phase) => {
+      const start = new Date(phase.startDate);
+      const end = new Date(phase.endDate);
+      const pContribs = contribsByPhase.get(phase.phaseNumber) || [];
+      return {
+        id: phase.id,
+        phaseNumber: phase.phaseNumber,
+        title: phase.name,
+        description: `${phase.description || ''} (Max ${phase.maxMarks}M)`.trim(),
+        weightPct: phase.weightPct,
+        plannedStartDate: !Number.isNaN(start.getTime()) ? start.toISOString() : '',
+        plannedEndDate: !Number.isNaN(end.getTime()) ? end.toISOString() : '',
+        status: derivePhaseStatus(start, end, pContribs),
+        contributions: pContribs,
+      };
+    });
+
+    let computedTodayFraction: number | null = null;
+    if (milestoneList.length > 0) {
+      const firstStart = Date.parse(milestoneList[0].plannedStartDate);
+      const lastEnd = Date.parse(milestoneList[milestoneList.length - 1].plannedEndDate);
+      if (!Number.isNaN(firstStart) && !Number.isNaN(lastEnd) && lastEnd > firstStart) {
+        computedTodayFraction = Math.min(1, Math.max(0, (nowTime - firstStart) / (lastEnd - firstStart)));
+      }
+    }
 
     return {
       milestones: milestoneList,
       scheduleUnavailable: !isScheduleAvailable,
       rawDeliverables: classifiedList,
+      todayFraction: computedTodayFraction,
     };
-  }, [activeTeam, contributions]);
+  }, [activeTeam, contributions, evalConfig]);
 
   // Derived progress percentage and milestone stats strictly based on verified evidence
   const milestoneStats = useMemo(() => {
@@ -960,7 +998,7 @@ export const MentorGanttChart: React.FC<Props> = ({
                   <span style={{ fontSize: 28, fontWeight: 900, color: '#0F172A' }}>
                     {activeTeam.reports?.length || 0}
                   </span>
-                  <span style={{ fontSize: 12, color: '#64748B', fontWeight: 600 }}>/ 2 slots</span>
+                  <span style={{ fontSize: 12, color: '#64748B', fontWeight: 600 }}>/ 3 slots</span>
                 </div>
               </div>
               <div style={{ fontSize: 11.5, fontWeight: 700, marginTop: 12 }}>
@@ -983,8 +1021,57 @@ export const MentorGanttChart: React.FC<Props> = ({
       {isDataMatching && !loadError && (
         <AppCard
           title="Milestone Timeline & Deliverables"
-          subtitle="Institutional Schedule & Evidence Verification Progress"
+          subtitle={`${evalConfig.title} · Schedule & Evidence Progress`}
         >
+          {/* Responsive Proportional Phase Strip */}
+          {milestones.length > 0 && (
+            <div className="mb-5 p-3.5 rounded-xl border border-[#D1E2EC] dark:border-[#253B56] bg-[#EFF6F9] dark:bg-[#182B42]">
+              <div className="flex items-center justify-between text-[11px] font-bold text-[#48647D] dark:text-[#A9BDD0] mb-2">
+                <span>Proportional Evaluation Window</span>
+                {todayFraction !== null && (
+                  <span className="font-mono text-[#0B4D88] dark:text-[#72B6F0]">
+                    Today ({Math.round(todayFraction * 100)}%)
+                  </span>
+                )}
+              </div>
+              <div className="relative w-full flex rounded-lg overflow-hidden border border-[#D1E2EC] dark:border-[#253B56] bg-white dark:bg-[#122134] min-h-[38px]">
+                {milestones.map((m, i) => {
+                  const sMs = Date.parse(m.plannedStartDate);
+                  const eMs = Date.parse(m.plannedEndDate);
+                  const days =
+                    !Number.isNaN(sMs) && !Number.isNaN(eMs) && eMs > sMs
+                      ? Math.max(1, Math.round((eMs - sMs) / (1000 * 60 * 60 * 24)))
+                      : Math.max(1, m.weightPct || 20);
+                  const palette =
+                    i % 3 === 0
+                      ? 'bg-[#EAF3FA] text-[#0B4D88] dark:bg-[#152E47] dark:text-[#72B6F0]'
+                      : i % 3 === 1
+                      ? 'bg-[#E3F3F0] text-[#226B60] dark:bg-[#13312E] dark:text-[#65D0BF]'
+                      : 'bg-[#F6EFE2] text-[#A67827] dark:bg-[#2E2516] dark:text-[#E5B967]';
+                  return (
+                    <div
+                      key={m.id}
+                      style={{ flexGrow: days, flexBasis: 0 }}
+                      className={`px-2 py-1.5 text-[11px] font-bold flex items-center justify-center border-r last:border-r-0 border-[#D1E2EC] dark:border-[#253B56] min-w-0 ${palette}`}
+                      title={`${m.title} (${m.weightPct}%)`}
+                    >
+                      <span className="truncate">
+                        P{m.phaseNumber} ({m.weightPct}%)
+                      </span>
+                    </div>
+                  );
+                })}
+                {todayFraction !== null && (
+                  <div
+                    aria-hidden="true"
+                    style={{ left: `${todayFraction * 100}%` }}
+                    className="absolute top-0 bottom-0 w-0.5 bg-[#B34F5C] z-10 pointer-events-none"
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
             {milestones.map((m, idx) => {
               const mStats = milestoneStats.map.get(m.id) || { confirmedCount: 0, pendingCount: 0, completionPct: 0 };

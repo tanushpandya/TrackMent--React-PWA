@@ -9,7 +9,7 @@ import { PageHeader } from '../../components/common/PageHeader';
 import { Modal } from '../../components/common/Modal';
 import { validateStrongPassword } from '../../utils/auth-security';
 import { formatUserError } from '../../utils/errorSanitizer';
-import { BrowserNotificationService } from '../../utils/notifications';
+import { PushNotificationsService } from '../../services/pushNotifications.service';
 
 const BRANCHES = [
   'CSE',
@@ -561,13 +561,18 @@ export const EditProfileScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={async () => {
-                  const res = await BrowserNotificationService.requestPermission();
-                  showToast(
-                    res === 'granted'
-                      ? 'Browser push notifications enabled.'
-                      : `Notification status: ${res}`,
-                    res === 'granted' ? 'success' : 'info'
-                  );
+                  try {
+                    const res = await PushNotificationsService.subscribeWebPush();
+                    showToast(
+                      res.message || `Notification status: ${res.permission}`,
+                      res.subscribed || res.permission === 'granted' ? 'success' : 'info'
+                    );
+                  } catch (err: unknown) {
+                    showToast(
+                      formatUserError(err, 'Failed to register push notifications.'),
+                      'error'
+                    );
+                  }
                 }}
                 className="btn btn-sm"
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}

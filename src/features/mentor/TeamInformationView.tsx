@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { useEffectiveEvaluationConfig } from '../../hooks/useEvaluationConfigs';
 import { TeamService } from '../../services/team.service';
 import { ContributionService } from '../../services/contribution.service';
 import { FeedbackService } from '../../services/feedback.service';
@@ -40,18 +41,13 @@ import { CohortMarksDialog } from './CohortMarksDialog';
 import { IndividualMemberMarksDialog } from './IndividualMemberMarksDialog';
 import { MentorGanttChart } from './MentorGanttChart';
 import { TeamReportSubmissionCard } from '../../components/common/TeamReportSubmissionCard';
+import { StudentAcademicMarksCard } from '../../components/common/StudentAcademicMarksCard';
 import { ContributionDetailSheet } from '../../components/common/ContributionDetailSheet';
+import { MentorAiFloatingMascot } from '../../components/mentor/MentorAiFloatingMascot';
 import { ProfileViewSheet } from '../../components/common/ProfileViewSheet';
 import { sanitizeExternalUrl } from '../../utils/url';
 import { formatUserError } from '../../utils/errorSanitizer';
-
-const findPhaseEval = (evals: TeamEvaluation[], phaseNum: 1 | 2 | 3): TeamEvaluation | undefined =>
-  evals.find((e) => {
-    const n = (e.phaseName || '').toLowerCase();
-    if (phaseNum === 1) return n.includes('1') || n.includes('synopsis') || n.includes('arch');
-    if (phaseNum === 2) return n.includes('2') || n.includes('milestone');
-    return n.includes('3') || n.includes('final') || n.includes('defense') || n.includes('cie') || n.includes('viva');
-  });
+import { matchEvaluationToPhase, resolveMemberEvaluationScore } from '../../utils/phaseMatcher';
 
 export const TeamInformationView: React.FC = () => {
   const [searchParams] = useSearchParams();
@@ -292,14 +288,32 @@ export const TeamInformationView: React.FC = () => {
     }
   };
 
-  const p1Eval = useMemo(() => findPhaseEval(evaluations, 1), [evaluations]);
-  const p2Eval = useMemo(() => findPhaseEval(evaluations, 2), [evaluations]);
-  const p3Eval = useMemo(() => findPhaseEval(evaluations, 3), [evaluations]);
-  const p1Score = p1Eval?.totalMarks ?? null;
-  const p2Score = p2Eval?.totalMarks ?? null;
-  const p3Score = p3Eval?.totalMarks ?? null;
-  const totalEarned = (p1Score ?? 0) + (p2Score ?? 0) + (p3Score ?? 0);
-  const maxTotal = (p1Eval?.maxMarks ?? 40) + (p2Eval?.maxMarks ?? 60) + (p3Eval?.maxMarks ?? 100);
+  const [studentView, setStudentView] = useState(false);
+
+  const { config: evalConfig } = useEffectiveEvaluationConfig({
+    branch: team?.branch,
+    semester: team?.semester,
+    projectCategory: team?.projectCategory,
+  });
+
+  const validEvals = useMemo(
+    () => evaluations.filter((e) => e.phaseName !== '__MARKS_VISIBILITY__'),
+    [evaluations]
+  );
+
+  const dynamicPhases = useMemo(
+    () =>
+      evalConfig.phases.map((phase) => {
+        const evalRow = matchEvaluationToPhase(validEvals, phase);
+        const max = Number(evalRow?.maxMarks || phase.maxMarks || 0);
+        const score = evalRow ? Number(evalRow.totalMarks ?? 0) : null;
+        return { phase, evalRow, max, score };
+      }),
+    [evalConfig.phases, validEvals]
+  );
+
+  const totalEarned = dynamicPhases.reduce((s, p) => s + (p.score ?? 0), 0);
+  const maxTotal = dynamicPhases.reduce((s, p) => s + p.max, 0);
 
   const usnByAuthorId = useMemo(() => {
     const map = new Map<string, string>();
@@ -378,6 +392,20 @@ export const TeamInformationView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
+          {/* Student View Toggle Pill */}
+          <button
+            type="button"
+            onClick={() => setStudentView((v) => !v)}
+            className={`h-9 px-3.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+              studentView
+                ? 'bg-[#EAF3FA] border-[#0B4D88] text-[#0B4D88]'
+                : 'bg-white border-[#D1E2EC] text-[#48647D] hover:border-[#0B4D88]'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Student View: {studentView ? 'ON' : 'OFF'}</span>
+          </button>
+
           {/* Per-Team Marks Visibility Toggle */}
           <button
             type="button"
@@ -385,22 +413,24 @@ export const TeamInformationView: React.FC = () => {
             onClick={handleToggleMarksVisibility}
             className={`h-9 px-3.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
               isMarksVisible
-                ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#15803D]'
-                : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                ? 'bg-[#E3F3F0] border-[#A9DAD2] text-[#226B60]'
+                : 'bg-[#F6EFE2] border-[#E5CE9F] text-[#A67827]'
             }`}
           >
             {isMarksVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
             <span>{isMarksVisible ? 'Marks Visible to Team' : 'Marks Hidden'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setIsCohortMarksOpen(true)}
-            className="h-9 px-4 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Award className="w-3.5 h-3.5" />
-            <span>Grade Cohort Marks</span>
-          </button>
+          {!studentView && (
+            <button
+              type="button"
+              onClick={() => setIsCohortMarksOpen(true)}
+              className="h-9 px-4 rounded-lg bg-[#0B4D88] hover:bg-[#083B68] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Award className="w-3.5 h-3.5" />
+              <span>Grade Cohort Marks</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -487,62 +517,75 @@ export const TeamInformationView: React.FC = () => {
 
           {/* Right 5 Cols: Academic Evaluation & Student Roster */}
           <div className="lg:col-span-5 space-y-5">
-            {/* Academic Phase Evaluation Summary */}
-            <div className="surface-card rounded-xl p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-[14px] font-bold text-[#0A2540]">Cohort Marks (RVCE 200)</h3>
-                  <p className="text-xs text-slate-500">Verified Phase 1, Phase 2 &amp; Phase 3 CIE scores</p>
+            {studentView ? (
+              <StudentAcademicMarksCard
+                evaluations={evaluations}
+                team={team}
+                config={evalConfig}
+                isMarksVisible={isMarksVisible}
+              />
+            ) : (
+              /* Academic Phase Evaluation Summary */
+              <div className="surface-card rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-[14px] font-bold text-[#102F48]">{evalConfig.title}</h3>
+                    <p className="text-xs text-[#48647D]">
+                      {evalConfig.phases.map((p) => p.shortName || p.name).join(' · ')} CIE scores
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-[#EAF3FA] border border-[#B9D4EA] font-mono text-xs font-extrabold text-[#0B4D88]">
+                    {totalEarned} / {maxTotal}
+                  </span>
                 </div>
-                <span className="px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] font-mono text-xs font-extrabold text-[#1D63ED]">
-                  {totalEarned} / {maxTotal}
-                </span>
-              </div>
 
-              <div className="space-y-2">
-                {[
-                  { label: 'Phase 1: Problem Synopsis & Arch', score: p1Score, max: p1Eval?.maxMarks ?? 40 },
-                  { label: 'Phase 2: Milestone & Execution', score: p2Score, max: p2Eval?.maxMarks ?? 60 },
-                  { label: 'Phase 3: Final Defense & Outcomes', score: p3Score, max: p3Eval?.maxMarks ?? 100 },
-                ].map((ph) => (
-                  <div
-                    key={ph.label}
-                    className={`p-3 rounded-lg border flex items-center justify-between ${
-                      ph.score !== null
-                        ? 'border-[#A7F3D0] bg-[#ECFDF5]/50'
-                        : 'border-slate-200 bg-slate-50/70'
-                    }`}
-                  >
-                    <span className="text-xs font-bold text-[#0A2540]">{ph.label}</span>
-                    <span
-                      className={`font-mono font-bold text-xs ${
-                        ph.score !== null ? 'text-[#15803D]' : 'text-slate-400'
+                <div className="space-y-2">
+                  {dynamicPhases.map(({ phase, score, max }) => (
+                    <div
+                      key={phase.id}
+                      className={`p-3 rounded-lg border flex items-center justify-between gap-2 ${
+                        score !== null
+                          ? 'border-[#A9DAD2] bg-[#E3F3F0]/60'
+                          : 'border-slate-200 bg-slate-50/70'
                       }`}
                     >
-                      {ph.score !== null ? `${ph.score}/${ph.max}` : `Pending (/${ph.max})`}
-                    </span>
-                  </div>
-                ))}
+                      <span className="text-xs font-bold text-[#102F48]">{phase.name}</span>
+                      <span
+                        className={`font-mono font-bold text-xs shrink-0 ${
+                          score !== null ? 'text-[#226B60]' : 'text-slate-400'
+                        }`}
+                      >
+                        {score !== null ? `${score}/${max}` : `Pending (/${max})`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Student Roster & Individual Grading */}
             <div className="surface-card rounded-xl p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-[14px] font-bold text-[#0A2540]">
+                <h3 className="text-[14px] font-bold text-[#102F48]">
                   Student Roster ({members.length})
                 </h3>
-                <span className="text-[11px] font-semibold text-slate-500">Click Grade for per-student rubric</span>
+                {!studentView && (
+                  <span className="text-[11px] font-semibold text-[#48647D]">Click Grade for per-student rubric</span>
+                )}
               </div>
 
-              <div className="divide-y divide-slate-100 border border-[#D6E4EE] rounded-xl overflow-hidden">
+              <div className="divide-y divide-slate-100 border border-[#D1E2EC] rounded-xl overflow-hidden">
                 {members.map((m) => {
                   const isLead = m.id === team.leaderId || m.role === 'TEAM_LEAD';
-                  const mP1 = p1Eval?.memberMarks?.[m.id] ?? p1Score;
-                  const mP2 = p2Eval?.memberMarks?.[m.id] ?? p2Score;
-                  const mP3 = p3Eval?.memberMarks?.[m.id] ?? p3Score;
-                  const mTotal = (mP1 ?? 0) + (mP2 ?? 0) + (mP3 ?? 0);
-                  const hasScore = mP1 !== null || mP2 !== null || mP3 !== null;
+                  let mTotal = 0;
+                  let hasScore = false;
+                  for (const { evalRow } of dynamicPhases) {
+                    const res = resolveMemberEvaluationScore(evalRow, m.id, m.usn);
+                    if (res !== null) {
+                      mTotal += res.score;
+                      hasScore = true;
+                    }
+                  }
                   const isFlagged = redFlaggedIds.has(m.id);
 
                   return (
@@ -555,24 +598,24 @@ export const TeamInformationView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setInspectProfile(m)}
-                            className="text-xs font-bold text-[#0A2540] hover:text-[#1D63ED] truncate"
+                            className="text-xs font-bold text-[#102F48] hover:text-[#0B4D88] truncate"
                           >
                             {m.fullName}
                           </button>
                           {isLead && (
-                            <span className="px-1.5 py-0.2 rounded bg-[#EFF6FF] text-[#1D63ED] text-[9.5px] font-extrabold">
+                            <span className="px-1.5 py-0.2 rounded bg-[#EAF3FA] text-[#0B4D88] text-[9.5px] font-extrabold">
                               LEAD
                             </span>
                           )}
                           {isFlagged && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-[#BE123C] text-white text-[9.5px] font-bold">
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-[#B34F5C] text-white text-[9.5px] font-bold">
                               <AlertTriangle className="w-2.5 h-2.5" /> 2+ Absences
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                        <div className="text-[11px] font-mono text-[#6E859A] mt-0.5">
                           {m.usn || 'No USN'} {m.branch ? `• ${m.branch}` : ''}{' '}
-                          {hasScore ? `• ${mTotal}/200` : ''}
+                          {hasScore ? `• ${mTotal}/${maxTotal}` : ''}
                         </div>
                       </div>
 
@@ -581,17 +624,19 @@ export const TeamInformationView: React.FC = () => {
                           type="button"
                           onClick={() => setInspectProfile(m)}
                           title="Inspect profile & scores"
-                          className="h-7 px-2 rounded-md border border-[#D6E4EE] bg-white hover:bg-slate-50 text-slate-600"
+                          className="h-7 px-2 rounded-md border border-[#D1E2EC] bg-white hover:bg-slate-50 text-slate-600"
                         >
                           <User className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedMemberForMarks(m)}
-                          className="h-7 px-2.5 rounded-md bg-[#EFF6FF] hover:bg-blue-100 border border-[#BFDBFE] text-[#1D63ED] text-[11px] font-bold"
-                        >
-                          Grade
-                        </button>
+                        {!studentView && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedMemberForMarks(m)}
+                            className="h-7 px-2.5 rounded-md bg-[#EAF3FA] hover:bg-blue-100 border border-[#B9D4EA] text-[#0B4D88] text-[11px] font-bold"
+                          >
+                            Grade
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -746,35 +791,36 @@ export const TeamInformationView: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSendDirective} className="space-y-3">
-              <div className="grid grid-cols-3 gap-1.5">
-                {[
-                  { id: 'COMMENT' as const, label: 'Directive' },
-                  { id: 'THUMBS_UP' as const, label: 'Endorse' },
-                  { id: 'MEET_ME' as const, label: 'Meet Me Call' },
-                ].map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setNewDirectiveType(opt.id)}
-                    className={`h-8 rounded-lg border text-xs font-bold ${
-                      newDirectiveType === opt.id
-                        ? 'bg-[#0F4C81] text-white border-[#0F4C81]'
-                        : 'bg-white text-slate-600 border-[#D6E4EE]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+            {!studentView && (
+              <form onSubmit={handleSendDirective} className="space-y-3">
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'COMMENT' as const, label: 'Directive' },
+                    { id: 'THUMBS_UP' as const, label: 'Endorse' },
+                    { id: 'MEET_ME' as const, label: 'Meet Me Call' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setNewDirectiveType(opt.id)}
+                      className={`h-8 rounded-lg border text-xs font-bold ${
+                        newDirectiveType === opt.id
+                          ? 'bg-[#0B4D88] text-white border-[#0B4D88]'
+                          : 'bg-white text-slate-600 border-[#D1E2EC]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
 
-              <textarea
-                rows={3}
-                value={newDirectiveText}
-                onChange={(e) => setNewDirectiveText(e.target.value)}
-                placeholder="Write mentor feedback, action items, or meeting summons..."
-                className="w-full p-2.5 rounded-lg border border-[#D6E4EE] text-xs outline-none focus:border-[#1D63ED]"
-              />
+                <textarea
+                  rows={3}
+                  value={newDirectiveText}
+                  onChange={(e) => setNewDirectiveText(e.target.value)}
+                  placeholder="Write mentor feedback, action items, or meeting summons..."
+                  className="w-full p-2.5 rounded-lg border border-[#D1E2EC] text-xs outline-none focus:border-[#0B4D88]"
+                />
 
               <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
                 <input
@@ -794,6 +840,7 @@ export const TeamInformationView: React.FC = () => {
                 <span>Publish Directive</span>
               </button>
             </form>
+            )}
 
             {/* Feedback History */}
             <div className="space-y-2 pt-2 border-t border-slate-100 max-h-[320px] overflow-y-auto">
@@ -827,13 +874,15 @@ export const TeamInformationView: React.FC = () => {
                 Real-time persisted consultations synced with Supabase Entry Ledger.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsLogMeetingModalOpen(true)}
-              className="h-9 px-3.5 rounded-lg bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-            >
-              <Plus className="w-3.5 h-3.5" /> Log New Meeting
-            </button>
+            {!studentView && (
+              <button
+                type="button"
+                onClick={() => setIsLogMeetingModalOpen(true)}
+                className="h-9 px-3.5 rounded-lg bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" /> Log New Meeting
+              </button>
+            )}
           </div>
 
           {ledgerEntries.length === 0 ? (
@@ -870,7 +919,7 @@ export const TeamInformationView: React.FC = () => {
                           <span className="text-xs font-bold uppercase text-[#1D63ED]">
                             Summary Notes &amp; Directives
                           </span>
-                          {!isEditing && (
+                          {!studentView && !isEditing && (
                             <button
                               type="button"
                               onClick={() => {
@@ -937,8 +986,8 @@ export const TeamInformationView: React.FC = () => {
                               </div>
                               <button
                                 type="button"
-                                disabled={togglingAttendanceKey === key}
-                                onClick={() => handleToggleAttendance(entry.id, att.studentId, att.isPresent)}
+                                disabled={studentView || togglingAttendanceKey === key}
+                                onClick={() => !studentView && handleToggleAttendance(entry.id, att.studentId, att.isPresent)}
                                 className={`h-6 px-2.5 rounded text-[11px] font-bold border ${
                                   att.isPresent
                                     ? 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]'
@@ -976,9 +1025,14 @@ export const TeamInformationView: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A2540]/40 backdrop-blur-[2px]">
           <div className="surface-card rounded-xl max-w-lg w-full overflow-hidden shadow-modal">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#0A2540]">Log Consultation Meeting</h3>
-              <button type="button" onClick={() => setIsLogMeetingModalOpen(false)} className="text-slate-400">
-                ✕
+              <h3 className="text-base font-bold text-[#102F48]">Log Consultation Meeting</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setIsLogMeetingModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleCreateMeetingLog} className="p-5 space-y-3">
@@ -1053,6 +1107,7 @@ export const TeamInformationView: React.FC = () => {
         onClose={() => setIsCohortMarksOpen(false)}
         teamId={team.id}
         teamName={team.teamName}
+        team={team}
         members={members}
         evaluations={evaluations}
         onSaved={loadAllData}
@@ -1064,6 +1119,7 @@ export const TeamInformationView: React.FC = () => {
           isOpen={Boolean(selectedMemberForMarks)}
           onClose={() => setSelectedMemberForMarks(null)}
           teamId={team.id}
+          team={team}
           member={selectedMemberForMarks}
           evaluations={evaluations}
           onSaved={loadAllData}
@@ -1093,6 +1149,8 @@ export const TeamInformationView: React.FC = () => {
             : 0
         }
       />
+
+      <MentorAiFloatingMascot />
     </div>
   );
 };

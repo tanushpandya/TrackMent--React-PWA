@@ -53,6 +53,9 @@ export function formatUserError(
     if (message.includes('chk_institution_email') || message.includes('email')) {
       return 'Only official @rvce.edu.in accounts are permitted.';
     }
+    if (message.includes('chk_evaluation_configs_scope_key') || message.includes('scope_key')) {
+      return 'Invalid evaluation scope key. Use "default", "SEM<1-8>", or "<BRANCH>_SEM<1-8>".';
+    }
     if (message.includes('chk_role_attributes')) {
       return 'Please complete all required fields for your role.';
     }
@@ -109,6 +112,15 @@ export function formatUserError(
   }
   if (message.includes('timeout')) {
     return 'The request timed out. Please try again.';
+  }
+
+  // Surface Postgres PL/pgSQL trigger / RPC validation exceptions (P0001) cleanly
+  if (
+    (code === 'P0001' || (rawMessage && typeof errObj?.message === 'string' && 'code' in (errObj || {}))) &&
+    rawMessage.trim().length > 0 &&
+    !/(sqlstate|pg_catalog|syntax error at or near|select\s+.*\s+from\s+)/i.test(rawMessage)
+  ) {
+    return rawMessage.trim();
   }
 
   // If the error is a deliberate client validation Error (doesn't expose SQL keywords), return it cleanly

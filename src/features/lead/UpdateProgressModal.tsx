@@ -7,6 +7,7 @@ import { useToast } from '../../context/ToastContext';
 import { TeamService } from '../../services/team.service';
 import { ProgressHistoryEntry } from '../../types';
 import { AppCard } from '../../components/common/AppCard';
+import { formatUserError } from '../../utils/errorSanitizer';
 
 export const UpdateProgressModal: React.FC = () => {
   const { user, isLead } = useAuth();
@@ -71,8 +72,8 @@ export const UpdateProgressModal: React.FC = () => {
       await refreshTeam();
       showToast(`Progress successfully updated to ${newPct}%!`, 'success');
       navigate('/lead/dashboard');
-    } catch (err: any) {
-      setError(err?.message || 'Could not save progress. Please try again.');
+    } catch (err: unknown) {
+      setError(formatUserError(err, 'Could not save progress. Please try again.'));
     } finally {
       setIsSaving(false);
     }

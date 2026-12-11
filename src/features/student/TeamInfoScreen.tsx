@@ -8,10 +8,12 @@ import {
   ArrowRightLeft,
   ShieldCheck,
   XCircle,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
+import { useEffectiveEvaluationConfig } from '../../hooks/useEvaluationConfigs';
 import { TeamService } from '../../services/team.service';
 import {
   LeadTransferRequestModel,
@@ -25,6 +27,7 @@ import { TeamReportSubmissionCard } from '../../components/common/TeamReportSubm
 import { DepartedMembersSection } from '../../components/common/DepartedMembersSection';
 import { ProfileViewSheet } from '../../components/common/ProfileViewSheet';
 import { formatUserError } from '../../utils/errorSanitizer';
+import { matchEvaluationToPhase, resolveMemberEvaluationScore } from '../../utils/phaseMatcher';
 
 export const TeamInfoScreen: React.FC = () => {
   const { user, profile, isLead, refreshProfile } = useAuth();
@@ -48,9 +51,17 @@ export const TeamInfoScreen: React.FC = () => {
   const [projectTitleDraft, setProjectTitleDraft] = useState('');
   const [projectThemeDraft, setProjectThemeDraft] = useState('');
   const [projectBranchDraft, setProjectBranchDraft] = useState('');
+  const [projectCategoryDraft, setProjectCategoryDraft] = useState<'INTRA_DEPT' | 'INTERDISCIPLINARY'>('INTRA_DEPT');
   const [projectGistDraft, setProjectGistDraft] = useState('');
   const [abstractDraft, setAbstractDraft] = useState('');
+  const [objectivesDraft, setObjectivesDraft] = useState('');
   const [savingProject, setSavingProject] = useState(false);
+
+  const { config: evalConfig } = useEffectiveEvaluationConfig({
+    branch: team?.branch,
+    semester: team?.semester,
+    projectCategory: team?.projectCategory,
+  });
 
   // Member inspection & governance modals
   const [inspectedProfile, setInspectedProfile] = useState<ProfileModel | null>(null);
@@ -69,8 +80,14 @@ export const TeamInfoScreen: React.FC = () => {
       setProjectTitleDraft(team.projectTitle || '');
       setProjectThemeDraft(team.theme || '');
       setProjectBranchDraft(team.branch || 'CSE');
+      setProjectCategoryDraft(
+        (team.projectCategory || '').toUpperCase() === 'INTERDISCIPLINARY'
+          ? 'INTERDISCIPLINARY'
+          : 'INTRA_DEPT'
+      );
       setProjectGistDraft(team.projectGist || '');
       setAbstractDraft(team.abstractText || team.projectGist || '');
+      setObjectivesDraft(team.objectives || '');
     }
   }, [team]);
 
@@ -133,8 +150,9 @@ export const TeamInfoScreen: React.FC = () => {
         projectGist: projectGistDraft.trim() || abstractDraft.trim(),
         theme: projectThemeDraft.trim() || team.theme,
         branch: projectBranchDraft.trim() || team.branch,
+        projectCategory: projectCategoryDraft,
         abstractText: abstractDraft.trim(),
-        objectives: team.objectives,
+        objectives: objectivesDraft.trim() || team.objectives,
       });
       await refreshTeam();
       setIsEditProjectOpen(false);
@@ -238,22 +256,21 @@ export const TeamInfoScreen: React.FC = () => {
     team?.projectGist ||
     'No project abstract has been added yet. Click "Edit Project Info" to define your project scope, objectives, and tech stack.';
 
-  const p1Eval = evaluations.find((e) => (e.phaseName || '').toLowerCase().includes('phase 1'));
-  const p2Eval = evaluations.find((e) => (e.phaseName || '').toLowerCase().includes('phase 2'));
-  const p3Eval = evaluations.find((e) => (e.phaseName || '').toLowerCase().includes('phase 3'));
+  const validEvaluations = evaluations.filter((e) => e.phaseName !== '__MARKS_VISIBILITY__');
+  const dynamicPhaseRows = evalConfig.phases.map((phase) => {
+    const evalRow = matchEvaluationToPhase(validEvaluations, phase);
+    const resolved = resolveMemberEvaluationScore(evalRow, user?.id, profile?.usn);
+    const maxMarks = Number(evalRow?.maxMarks || phase.maxMarks || 0);
+    return {
+      phase,
+      evalRow,
+      score: resolved ? resolved.score : null,
+      maxMarks,
+    };
+  });
 
-  const getMemberScore = (ev?: TeamEvaluation) => {
-    if (!ev) return null;
-    if (user?.id && ev.memberMarks?.[user.id] !== undefined) return Number(ev.memberMarks[user.id]);
-    if (profile?.usn && ev.memberMarks?.[profile.usn] !== undefined) return Number(ev.memberMarks[profile.usn]);
-    return Number(ev.totalMarks ?? 0);
-  };
-
-  const p1 = getMemberScore(p1Eval);
-  const p2 = getMemberScore(p2Eval);
-  const p3 = getMemberScore(p3Eval);
-  const total = (p1 || 0) + (p2 || 0) + (p3 || 0);
-  const maxTotal = (p1Eval?.maxMarks || 40) + (p2Eval?.maxMarks || 60) + (p3Eval?.maxMarks || 100);
+  const total = dynamicPhaseRows.reduce((sum, row) => sum + (row.score ?? 0), 0);
+  const maxTotal = dynamicPhaseRows.reduce((sum, row) => sum + row.maxMarks, 0);
 
   return (
     <div className="space-y-5">
@@ -313,12 +330,17 @@ export const TeamInfoScreen: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="px-2.5 py-0.5 rounded-md bg-[#EFF6FF] text-[#1D63ED] border border-[#BFDBFE] text-xs font-semibold">
+            <span className="px-2.5 py-0.5 rounded-md bg-[#EAF3FA] text-[#0B4D88] border border-[#B9D4EA] text-xs font-semibold">
               {team?.theme || 'General'}
             </span>
             <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold">
               {team?.branch || 'CSE'}
             </span>
+            {team?.projectCategory && (
+              <span className="px-2.5 py-0.5 rounded-md bg-[#F6EFE2] text-[#A67827] border border-[#E5CE9F] text-xs font-semibold">
+                {team.projectCategory === 'INTERDISCIPLINARY' ? 'Interdisciplinary' : 'Intra-Dept'}
+              </span>
+            )}
             {mentor && (
               <button
                 type="button"
@@ -450,56 +472,35 @@ export const TeamInfoScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* 3 Phase Breakdown (RVCE 40 / 60 / 100) */}
+            {/* Dynamic Scoped Evaluation Phases */}
             {isMarksVisible ? (
               <div className="space-y-2.5">
-                <div
-                  className={`p-3 rounded-lg border flex items-center justify-between ${
-                    p1 !== null ? 'border-[#A7F3D0] bg-[#ECFDF5]/50' : 'border-slate-200 bg-slate-50/50'
-                  }`}
-                >
-                  <div>
-                    <div className="text-xs font-bold text-[#0A2540]">Phase 1: Synopsis &amp; Formulation</div>
-                    <div className="text-[11px] text-slate-500 font-mono">
-                      {p1Eval?.createdAt ? `Evaluated on ${new Date(p1Eval.createdAt).toLocaleDateString()}` : 'Awaiting Review'}
+                {dynamicPhaseRows.map(({ phase, evalRow, score, maxMarks }) => (
+                  <div
+                    key={phase.id}
+                    className={`p-3 rounded-lg border flex items-center justify-between ${
+                      score !== null
+                        ? 'border-[#A9DAD2] bg-[#E3F3F0]/60'
+                        : 'border-slate-200 bg-slate-50/50'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-[#102F48]">{phase.name}</div>
+                      <div className="text-[11px] text-[#48647D] font-mono">
+                        {evalRow?.createdAt
+                          ? `Evaluated on ${new Date(evalRow.createdAt).toLocaleDateString()}`
+                          : 'Awaiting Review'}
+                      </div>
                     </div>
+                    <span
+                      className={`font-mono font-bold text-sm ${
+                        score !== null ? 'text-[#226B60]' : 'text-slate-400'
+                      }`}
+                    >
+                      {score !== null ? `${score}/${maxMarks}` : `--/${maxMarks}`}
+                    </span>
                   </div>
-                  <span className={`font-mono font-bold text-sm ${p1 !== null ? 'text-[#15803D]' : 'text-slate-400'}`}>
-                    {p1 !== null ? `${p1}/${p1Eval?.maxMarks || 40}` : `--/${p1Eval?.maxMarks || 40}`}
-                  </span>
-                </div>
-
-                <div
-                  className={`p-3 rounded-lg border flex items-center justify-between ${
-                    p2 !== null ? 'border-[#A7F3D0] bg-[#ECFDF5]/50' : 'border-slate-200 bg-slate-50/50'
-                  }`}
-                >
-                  <div>
-                    <div className="text-xs font-bold text-[#0A2540]">Phase 2: Milestone Review</div>
-                    <div className="text-[11px] text-slate-500 font-mono">
-                      {p2Eval?.createdAt ? `Evaluated on ${new Date(p2Eval.createdAt).toLocaleDateString()}` : 'Awaiting Review'}
-                    </div>
-                  </div>
-                  <span className={`font-mono font-bold text-sm ${p2 !== null ? 'text-[#15803D]' : 'text-slate-400'}`}>
-                    {p2 !== null ? `${p2}/${p2Eval?.maxMarks || 60}` : `--/${p2Eval?.maxMarks || 60}`}
-                  </span>
-                </div>
-
-                <div
-                  className={`p-3 rounded-lg border flex items-center justify-between ${
-                    p3 !== null ? 'border-[#A7F3D0] bg-[#ECFDF5]/50' : 'border-slate-200 bg-slate-50/50'
-                  }`}
-                >
-                  <div>
-                    <div className="text-xs font-bold text-[#0A2540]">Phase 3: Final Demo &amp; Evaluation</div>
-                    <div className="text-[11px] text-slate-500 font-mono">
-                      {p3Eval?.createdAt ? `Evaluated on ${new Date(p3Eval.createdAt).toLocaleDateString()}` : 'Semester End'}
-                    </div>
-                  </div>
-                  <span className={`font-mono font-semibold text-xs ${p3 !== null ? 'text-[#15803D]' : 'text-slate-400'}`}>
-                    {p3 !== null ? `${p3}/${p3Eval?.maxMarks || 100}` : `Pending / ${p3Eval?.maxMarks || 100}`}
-                  </span>
-                </div>
+                ))}
               </div>
             ) : (
               <div className="p-3.5 rounded-lg border border-[#D6E4EE] bg-slate-50 text-xs text-slate-600">
@@ -676,56 +677,84 @@ export const TeamInfoScreen: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A2540]/40 backdrop-blur-[2px]">
           <div className="surface-card rounded-xl max-w-lg w-full overflow-hidden shadow-modal">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#0A2540]">Edit Project Information</h3>
-              <button onClick={() => setIsEditProjectOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+              <h3 className="text-base font-bold text-[#102F48]">Edit Project Information</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setIsEditProjectOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
             <div className="p-5 space-y-3 text-xs">
               <div>
-                <label className="block font-bold text-[#0A2540] mb-1">Project Title</label>
+                <label className="block font-bold text-[#102F48] mb-1">Project Title</label>
                 <input
                   type="text"
                   value={projectTitleDraft}
                   onChange={(e) => setProjectTitleDraft(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                  className="w-full h-9 px-3 rounded-lg border border-[#D1E2EC] bg-white text-[#102F48] outline-none focus:border-[#0B4D88]"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-bold text-[#0A2540] mb-1">Theme / Track</label>
+                  <label className="block font-bold text-[#102F48] mb-1">Theme / Track</label>
                   <input
                     type="text"
                     value={projectThemeDraft}
                     onChange={(e) => setProjectThemeDraft(e.target.value)}
-                    className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                    className="w-full h-9 px-3 rounded-lg border border-[#D1E2EC] bg-white text-[#102F48] outline-none focus:border-[#0B4D88]"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-[#0A2540] mb-1">Branch</label>
+                  <label className="block font-bold text-[#102F48] mb-1">Branch</label>
                   <input
                     type="text"
                     value={projectBranchDraft}
                     onChange={(e) => setProjectBranchDraft(e.target.value)}
-                    className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                    className="w-full h-9 px-3 rounded-lg border border-[#D1E2EC] bg-white text-[#102F48] outline-none focus:border-[#0B4D88]"
                   />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#102F48] mb-1">Category</label>
+                  <select
+                    value={projectCategoryDraft}
+                    onChange={(e) => setProjectCategoryDraft(e.target.value as 'INTRA_DEPT' | 'INTERDISCIPLINARY')}
+                    className="w-full h-9 px-2.5 rounded-lg border border-[#D1E2EC] bg-white text-[#102F48] outline-none focus:border-[#0B4D88]"
+                  >
+                    <option value="INTRA_DEPT">Intra-Department</option>
+                    <option value="INTERDISCIPLINARY">Interdisciplinary</option>
+                  </select>
                 </div>
               </div>
               <div>
-                <label className="block font-bold text-[#0A2540] mb-1">Project Gist (Short Summary)</label>
+                <label className="block font-bold text-[#102F48] mb-1">Project Gist (Short Summary)</label>
                 <input
                   type="text"
                   value={projectGistDraft}
                   onChange={(e) => setProjectGistDraft(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white text-[#0A2540] outline-none focus:border-[#1D63ED]"
+                  className="w-full h-9 px-3 rounded-lg border border-[#D1E2EC] bg-white text-[#102F48] outline-none focus:border-[#0B4D88]"
                 />
               </div>
               <div>
-                <label className="block font-bold text-[#0A2540] mb-1">Full Abstract</label>
+                <label className="block font-bold text-[#102F48] mb-1">Full Abstract</label>
                 <textarea
-                  rows={5}
+                  rows={4}
                   value={abstractDraft}
                   onChange={(e) => setAbstractDraft(e.target.value)}
                   placeholder="Enter refined problem formulation, dataset characteristics, and algorithmic scope..."
-                  className="w-full p-3 rounded-lg border border-[#D6E4EE] bg-white text-[#0A2540] outline-none focus:border-[#1D63ED] leading-relaxed"
+                  className="w-full p-3 rounded-lg border border-[#D1E2EC] bg-white text-[#102F48] outline-none focus:border-[#0B4D88] leading-relaxed"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#102F48] mb-1">Objectives Checklist</label>
+                <textarea
+                  rows={3}
+                  value={objectivesDraft}
+                  onChange={(e) => setObjectivesDraft(e.target.value)}
+                  placeholder="[ ] Complete architecture and schema design"
+                  className="w-full p-3 rounded-lg border border-[#D1E2EC] bg-white text-[#102F48] outline-none focus:border-[#0B4D88] leading-relaxed"
                 />
               </div>
             </div>

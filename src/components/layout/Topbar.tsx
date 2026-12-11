@@ -6,6 +6,7 @@ import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
 import { TeamService } from '../../services/team.service';
 import { AppointmentService } from '../../services/appointment.service';
+import { ThemeToggle } from '../common/ThemeToggle';
 
 interface TopbarNotificationItem {
   id: string;
@@ -250,6 +251,9 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleSidebar }) => {
         >
           {roleLabel}
         </span>
+
+        {/* Theme Switcher */}
+        <ThemeToggle />
 
         {/* Notifications Popover */}
         <div className="relative" ref={notifRef}>

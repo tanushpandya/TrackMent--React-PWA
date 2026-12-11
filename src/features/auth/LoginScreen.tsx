@@ -4,6 +4,7 @@ import { Eye, EyeOff, Lock, Mail, AlertCircle, LogIn } from 'lucide-react';
 import { AuthService } from '../../services/auth.service';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { ThemeToggle } from '../../components/common/ThemeToggle';
 
 export const LoginScreen: React.FC = () => {
   const [isLoginMode, setIsLoginMode] = useState(true);
@@ -13,15 +14,23 @@ export const LoginScreen: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const { status, profile, user, signInWithPassword } = useAuth();
+  const { status, profile, user, isAdmin, signInWithPassword } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
   // Reactive redirect: automatically navigate as soon as session/profile is resolved
   useEffect(() => {
+    if (isAdmin && status === 'ready') {
+      navigate('/admin', { replace: true });
+      return;
+    }
     if (status === 'ready' && profile) {
-      if (profile.role === 'MENTOR') {
+      if (profile.role === 'ADMIN') {
+        navigate('/admin', { replace: true });
+      } else if (profile.role === 'MENTOR') {
         navigate('/mentor/dashboard', { replace: true });
+      } else if (profile.role === 'TEAM_LEAD') {
+        navigate('/lead/dashboard', { replace: true });
       } else {
         navigate('/student/dashboard', { replace: true });
       }
@@ -29,7 +38,7 @@ export const LoginScreen: React.FC = () => {
       const detected = AuthService.detectEmailRole(user?.email);
       navigate(detected === 'MENTOR' ? '/profile/faculty' : '/profile/student', { replace: true });
     }
-  }, [status, profile, user, navigate]);
+  }, [status, profile, user, isAdmin, navigate]);
 
   const handleGoogleLogin = async () => {
     setLoading(true);
@@ -60,7 +69,9 @@ export const LoginScreen: React.FC = () => {
     try {
       const prof = await signInWithPassword(cleanEmail, password);
       showToast('Logged in successfully.', 'success');
-      if (prof?.role === 'MENTOR') {
+      if (prof?.role === 'ADMIN') {
+        navigate('/admin', { replace: true });
+      } else if (prof?.role === 'MENTOR') {
         navigate('/mentor/dashboard', { replace: true });
       } else if (prof?.role === 'TEAM_LEAD') {
         navigate('/lead/dashboard', { replace: true });
@@ -85,7 +96,10 @@ export const LoginScreen: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4 py-6">
+    <div className="min-h-screen flex items-center justify-center px-4 py-6 relative">
+      <div className="fixed top-4 right-4 z-20">
+        <ThemeToggle />
+      </div>
       <div className="surface-card w-full max-w-[440px] p-7 sm:p-8 text-center animate-in fade-in duration-200">
         {/* TrackMent Logo */}
         <div className="flex justify-center mb-4">

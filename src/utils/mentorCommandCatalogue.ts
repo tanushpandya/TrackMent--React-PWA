@@ -24,7 +24,7 @@ export class MentorCommandCatalogue {
     {
       id: 'team_overview',
       title: 'Team Overview & Readiness',
-      icon: '📊',
+      icon: 'bar-chart',
       examples: [
         {
           command: 'Summarize readiness for my active team.',
@@ -43,7 +43,7 @@ export class MentorCommandCatalogue {
     {
       id: 'contributions',
       title: 'Deliverables & Pending Reviews',
-      icon: '📝',
+      icon: 'file-text',
       examples: [
         {
           command: 'Show all deliverables for my active team.',
@@ -58,7 +58,7 @@ export class MentorCommandCatalogue {
     {
       id: 'attendance',
       title: 'Attendance & Ledger History',
-      icon: '📅',
+      icon: 'calendar',
       examples: [
         {
           command: 'Which students have attendance concerns?',
@@ -73,7 +73,7 @@ export class MentorCommandCatalogue {
     {
       id: 'marks_and_exports',
       title: 'Marks, Charts & Exports',
-      icon: '📈',
+      icon: 'trending-up',
       examples: [
         {
           command: 'Show student marks for my active team.',
@@ -92,7 +92,7 @@ export class MentorCommandCatalogue {
     {
       id: 'actions',
       title: 'Meetings & Guidance (Approval-Gated)',
-      icon: '✅',
+      icon: 'check-circle',
       examples: [
         {
           command: 'Schedule a consultation for tomorrow at 3:00 PM in Cabin 304.',
