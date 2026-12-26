@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef, useMemo } from 'react';
-import { supabase } from '../services/supabase';
 import { TeamService } from '../services/team.service';
 import { AuthService } from '../services/auth.service';
 import { TeamModel, ProfileModel } from '../types';
@@ -123,72 +122,16 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [userId, loadTeamData]);
 
-  // Realtime updates subscription (runs silently without UI unmount)
-  useEffect(() => {
-    if (!userId || isMentor) return;
-
-    let debounceTimer: any = null;
-    const handleRealtimeChange = () => {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        fastCache.invalidate(`my_team_${userId}`);
-        if (activeTeamRef.current?.id) {
-          fastCache.invalidate(`roster_${activeTeamRef.current.id}`);
-        }
-        fastCache.invalidate('team_');
-        loadTeamData(true);
-      }, 300);
-    };
-
-    const channelName = `realtime:team_context_${userId}_${team?.id || 'none'}`;
-    let channel = supabase
-      .channel(channelName)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'team_members', filter: `user_id=eq.${userId}` },
-        handleRealtimeChange
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'lead_transfer_requests', filter: `to_user_id=eq.${userId}` },
-        handleRealtimeChange
-      );
-
-    if (team?.id) {
-      channel = channel
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'teams', filter: `id=eq.${team.id}` },
-          handleRealtimeChange
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'team_members', filter: `team_id=eq.${team.id}` },
-          handleRealtimeChange
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'lead_transfer_requests', filter: `team_id=eq.${team.id}` },
-          handleRealtimeChange
-        );
-    }
-
-    channel.subscribe();
-
-    return () => {
-      clearTimeout(debounceTimer);
-      supabase.removeChannel(channel);
-    };
-  }, [userId, isMentor, team?.id, loadTeamData]);
-
-  // Visibility-aware RPC sync reconciliation for paused tabs & realtime fallback
+  // Visibility-aware FastAPI sync & TeamSyncBroadcaster reconciliation
   useEffect(() => {
     if (!userId || isMentor || !team?.id) return;
     return watchTeamSyncState({
       teamId: team.id,
+      slices: ['team', 'members'],
       onStaleDetected: () => {
         fastCache.invalidate(`my_team_${userId}`);
         fastCache.invalidate(`roster_${team.id}`);
+        fastCache.invalidate('team_');
         loadTeamData(true);
       },
     });

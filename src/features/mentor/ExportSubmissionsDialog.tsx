@@ -10,8 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { Modal } from '../../components/common/Modal';
-import { ENV } from '../../config/env';
-import { supabase } from '../../services/supabase';
+import { apiClient } from '../../lib/apiClient';
 import { useToast } from '../../context/ToastContext';
 import { TeamModel, TeamReportSlot } from '../../types';
 import { formatUserError } from '../../utils/errorSanitizer';
@@ -100,50 +99,28 @@ export const ExportSubmissionsDialog: React.FC<ExportSubmissionsDialogProps> = (
 
     setExporting(true);
     try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (!session?.access_token) {
-        throw new Error('Authentication session required to download submissions.');
-      }
-
-      const params = new URLSearchParams({
-        team_ids: Array.from(selectedTeamIds).join(','),
-        slots: Array.from(selectedSlots).join(','),
-        include_empty: includeEmpty ? 'true' : 'false',
+      const result = await apiClient.getBytes('/api/v1/mentor/submissions/export', {
+        queryParameters: {
+          team_ids: Array.from(selectedTeamIds).join(','),
+          slots: Array.from(selectedSlots).join(','),
+          include_empty: includeEmpty ? 'true' : 'false',
+        },
+        accept: 'application/zip',
+        timeoutMs: 60_000,
       });
 
-      const response = await fetch(
-        `${ENV.mentorAiBaseUrl}/api/mentor/submissions/export?${params.toString()}`,
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${session.access_token}`,
-          },
-        }
-      );
-
-      if (!response.ok) {
-        let message = `Export failed (HTTP ${response.status}).`;
-        try {
-          const json = await response.json();
-          if (json?.error) message = String(json.error);
-          else if (json?.message) message = String(json.message);
-        } catch {
-          // non-JSON response
-        }
-        throw new Error(message);
+      if (result.bytes.length < 4 || result.bytes[0] !== 0x50 || result.bytes[1] !== 0x4b) {
+        throw new Error('Server returned an unexpected archive format. Please retry.');
       }
 
-      const blob = await response.blob();
-      if (blob.size === 0) {
-        throw new Error('No submission files found for the selected criteria.');
-      }
-
+      const bufferCopy = new ArrayBuffer(result.bytes.byteLength);
+      new Uint8Array(bufferCopy).set(result.bytes);
+      const blob = new Blob([bufferCopy], { type: result.contentType || 'application/zip' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `TrackMent_Submissions_${new Date().toISOString().split('T')[0]}.zip`;
+      anchor.download =
+        result.filename || `TrackMent_Submissions_${new Date().toISOString().split('T')[0]}.zip`;
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);

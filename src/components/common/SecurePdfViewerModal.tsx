@@ -17,6 +17,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { formatUserError } from '../../utils/errorSanitizer';
+import { isTrustedPdfFetchUri } from '../../utils/url';
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -94,8 +95,8 @@ export const SecurePdfViewerModal: React.FC<SecurePdfViewerModalProps> = ({
         setScale(1.0);
 
         const targetUrl = resolveUrl ? await resolveUrl() : pdfUrl;
-        if (!targetUrl) {
-          throw new Error('Document link is unavailable.');
+        if (!targetUrl || !isTrustedPdfFetchUri(targetUrl)) {
+          throw new Error('Document link is unavailable or uses an unverified protocol.');
         }
 
         const response = await fetch(targetUrl);

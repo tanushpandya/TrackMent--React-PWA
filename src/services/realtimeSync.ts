@@ -1,111 +1,212 @@
-import { supabase } from './supabase';
+import { apiClient, ApiError } from '../lib/apiClient';
+import { fastCache } from '../utils/cache';
+import { SyncSlice, TeamSyncBroadcaster } from './teamSyncBroadcaster';
 
 export interface TeamSyncSnapshot {
-  team_updated_at: string | null;
-  leader_id: string | null;
-  mentor_id: string | null;
-  latest_contribution_at: string | null;
-  latest_feedback_at: string | null;
-  latest_appointment_at: string | null;
-  member_count: number;
+  team_updated_at?: string;
+  progress_pct?: number;
+  max_sync_seq: number;
 }
 
 export async function fetchTeamSyncState(teamId: number): Promise<TeamSyncSnapshot | null> {
-  const { data, error } = await supabase.rpc('get_team_sync_state', {
-    p_team_id: teamId,
-  });
-  if (error || !data) return null;
-
-  const row = Array.isArray(data) ? data[0] : data;
-  if (!row || typeof row !== 'object') return null;
-  const rec = row as Record<string, unknown>;
-
-  return {
-    team_updated_at: rec.team_updated_at ? String(rec.team_updated_at) : null,
-    leader_id: rec.leader_id ? String(rec.leader_id) : null,
-    mentor_id: rec.mentor_id ? String(rec.mentor_id) : null,
-    latest_contribution_at: rec.latest_contribution_at ? String(rec.latest_contribution_at) : null,
-    latest_feedback_at: rec.latest_feedback_at ? String(rec.latest_feedback_at) : null,
-    latest_appointment_at: rec.latest_appointment_at ? String(rec.latest_appointment_at) : null,
-    member_count: Number(rec.member_count ?? 0),
-  };
-}
-
-function fingerprintSyncSnapshot(snap: TeamSyncSnapshot): string {
-  return [
-    snap.team_updated_at ?? '',
-    snap.leader_id ?? '',
-    snap.mentor_id ?? '',
-    snap.latest_contribution_at ?? '',
-    snap.latest_feedback_at ?? '',
-    snap.latest_appointment_at ?? '',
-    String(snap.member_count),
-  ].join('|');
+  try {
+    const detail = await apiClient.getJson<{ team?: Record<string, unknown> }>(
+      `/api/v1/teams/${teamId}`
+    );
+    const t = detail?.team;
+    if (!t) return null;
+    return {
+      team_updated_at: t.updated_at ? String(t.updated_at) : undefined,
+      progress_pct: Number(t.current_progress_pct ?? 0),
+      max_sync_seq: Number(t.sync_seq ?? 0),
+    };
+  } catch (err) {
+    if (err instanceof ApiError && (err.isOffline || err.isForbidden)) {
+      return null;
+    }
+    return null;
+  }
 }
 
 export function watchTeamSyncState(options: {
   teamId: number;
-  onStaleDetected: (snapshot: TeamSyncSnapshot) => void;
+  slices?: SyncSlice[] | 'all';
+  onStaleDetected: (slice?: SyncSlice) => void;
   intervalMs?: number;
 }): () => void {
-  const { teamId, onStaleDetected, intervalMs = 45_000 } = options;
+  const { teamId, slices = 'all', onStaleDetected, intervalMs = 30_000 } = options;
+  let cancelled = false;
   let lastFingerprint: string | null = null;
-  let timerId: number | null = null;
-  let disposed = false;
 
-  const checkOnce = async () => {
-    if (disposed) return;
+  const invalidateSlices = (slice: SyncSlice = 'all') => {
+    fastCache.invalidate('sync_snapshot');
+    fastCache.invalidate(`team_${teamId}`);
+    fastCache.invalidate(`roster_${teamId}`);
+    fastCache.invalidate('my_team_');
+    if (slice === 'all' || slice === 'contributions') {
+      fastCache.invalidate(`contribs_${teamId}`);
+      fastCache.invalidate(`contribs_pending_${teamId}`);
+    }
+    if (slice === 'all' || slice === 'feedback') {
+      fastCache.invalidate(`feedback_${teamId}`);
+    }
+    if (slice === 'all' || slice === 'appointments') {
+      fastCache.invalidate('apt_');
+    }
+    if (slice === 'all' || slice === 'evaluations') {
+      fastCache.invalidate(`eval_${teamId}`);
+    }
+  };
+
+  const checkRemote = async () => {
+    if (cancelled) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
     try {
-      const snap = await fetchTeamSyncState(teamId);
-      if (!snap || disposed) return;
-      const fp = fingerprintSyncSnapshot(snap);
-      if (lastFingerprint !== null && fp !== lastFingerprint) {
-        lastFingerprint = fp;
-        onStaleDetected(snap);
-      } else {
-        lastFingerprint = fp;
+      const pull = await apiClient
+        .getJson<{ next_seq?: number; records?: Array<{ sync_seq: number }> }>(
+          '/api/v1/sync/pull',
+          { queryParameters: { since_seq: 0, limit: 25 } }
+        )
+        .catch(() => null);
+
+      const state = await fetchTeamSyncState(teamId);
+      const fingerprint = `${pull?.next_seq ?? ''}|${state?.max_sync_seq ?? ''}|${state?.team_updated_at ?? ''}|${state?.progress_pct ?? ''}`;
+      if (lastFingerprint === null) {
+        lastFingerprint = fingerprint;
+        return;
+      }
+      if (fingerprint !== lastFingerprint) {
+        lastFingerprint = fingerprint;
+        invalidateSlices('all');
+        onStaleDetected('all');
       }
     } catch {
-      // Non-fatal sync probe
+      // Non-fatal background sync poll failure
     }
   };
 
-  const startTimer = () => {
-    if (timerId !== null) return;
-    timerId = window.setInterval(() => {
-      void checkOnce();
-    }, intervalMs);
-  };
+  const unsubBroadcaster = TeamSyncBroadcaster.subscribeTeam(teamId, slices, (evt) => {
+    if (cancelled) return;
+    invalidateSlices(evt.slice);
+    onStaleDetected(evt.slice);
+  });
 
-  const stopTimer = () => {
-    if (timerId !== null) {
-      window.clearInterval(timerId);
-      timerId = null;
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      void checkRemote();
     }
   };
 
-  const handleVisibilityChange = () => {
-    if (typeof document === 'undefined') return;
-    if (document.visibilityState === 'hidden') {
-      stopTimer();
-    } else {
-      startTimer();
-      void checkOnce();
-    }
+  const onOnline = () => {
+    invalidateSlices('all');
+    onStaleDetected('all');
   };
 
-  void checkOnce();
-  startTimer();
+  void checkRemote();
+  const timer = setInterval(() => void checkRemote(), intervalMs);
+
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', onOnline);
   }
 
   return () => {
-    disposed = true;
-    stopTimer();
+    cancelled = true;
+    clearInterval(timer);
+    unsubBroadcaster();
     if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', onOnline);
+    }
+  };
+}
+
+export function watchMentorSyncState(options: {
+  mentorId: string;
+  onStaleDetected: () => void;
+  intervalMs?: number;
+}): () => void {
+  const { mentorId, onStaleDetected, intervalMs = 35_000 } = options;
+  let cancelled = false;
+  let lastSeq: number | null = null;
+
+  const invalidateMentorCaches = () => {
+    fastCache.invalidate('sync_snapshot');
+    fastCache.invalidate(`mentor_teams_${mentorId}`);
+    fastCache.invalidate('apt_');
+    fastCache.invalidate('team_directory');
+  };
+
+  const checkRemote = async () => {
+    if (cancelled) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    try {
+      const pull = await apiClient
+        .getJson<{ next_seq?: number }>('/api/v1/sync/pull', {
+          queryParameters: { since_seq: 0, limit: 10 },
+        })
+        .catch(() => null);
+
+      if (pull && typeof pull.next_seq === 'number') {
+        if (lastSeq === null) {
+          lastSeq = pull.next_seq;
+          return;
+        }
+        if (pull.next_seq !== lastSeq) {
+          lastSeq = pull.next_seq;
+          invalidateMentorCaches();
+          onStaleDetected();
+        }
+      }
+    } catch {
+      // Ignore background poll error
+    }
+  };
+
+  const unsubBroadcaster = TeamSyncBroadcaster.subscribe(() => {
+    if (cancelled) return;
+    invalidateMentorCaches();
+    onStaleDetected();
+  });
+
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      void checkRemote();
+    }
+  };
+
+  const onOnline = () => {
+    invalidateMentorCaches();
+    onStaleDetected();
+  };
+
+  void checkRemote();
+  const timer = setInterval(() => void checkRemote(), intervalMs);
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', onOnline);
+  }
+
+  return () => {
+    cancelled = true;
+    clearInterval(timer);
+    unsubBroadcaster();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', onOnline);
     }
   };
 }

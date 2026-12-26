@@ -16,7 +16,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
 import { ContributionService } from '../../services/contribution.service';
-import { supabase } from '../../services/supabase';
+import { useTeamSyncSubscription } from '../../hooks/useTeamSync';
 import { ContributionModel } from '../../types';
 import { sanitizeExternalUrl } from '../../utils/url';
 import { formatUserError } from '../../utils/errorSanitizer';
@@ -56,23 +56,9 @@ export const ReviewContributionsScreen: React.FC = () => {
 
   useEffect(() => {
     loadContributions();
+  }, [loadContributions]);
 
-    if (!team) return;
-    const channel = supabase
-      .channel(`realtime:lead_reviews_${team.id}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'contributions', filter: `team_id=eq.${team.id}` },
-        () => {
-          loadContributions();
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [team, loadContributions]);
+  useTeamSyncSubscription(team?.id, ['contributions'], loadContributions);
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

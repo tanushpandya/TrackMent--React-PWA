@@ -1,77 +1,105 @@
 import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
-  LayoutDashboard,
-  Users,
-  CheckCircle2,
-  Calendar,
-  Layers,
-  UserPlus,
-  Inbox,
-  TrendingUp,
   Award,
-  Vote,
-  LogOut,
-  FileText,
+  Calendar,
+  CheckCircle2,
   Clock,
+  FileText,
+  Inbox,
+  Layers,
+  LayoutDashboard,
+  LogOut,
+  LucideIcon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ShieldCheck,
   Sparkles,
+  TrendingUp,
+  UserPlus,
+  Users,
+  Vote,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
+import { useBootstrap } from '../../context/BootstrapContext';
 import { useToast } from '../../context/ToastContext';
 import { isMentorAiFeatureEnabled } from '../../services/mentor-ai.service';
 
 interface SidebarProps {
   isOpen: boolean;
   onClose: () => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 interface NavItemProps {
   to: string;
   label: string;
-  icon: React.ComponentType<{ className?: string }>;
+  icon: LucideIcon;
   onClose: () => void;
-  accent?: 'lead';
+  collapsed?: boolean;
+  tone?: 'lead' | 'default';
 }
 
-const SidebarNavItem: React.FC<NavItemProps> = ({ to, label, icon: Icon, onClose, accent }) => (
+const SidebarNavItem: React.FC<NavItemProps> = ({
+  to,
+  label,
+  icon: Icon,
+  onClose,
+  collapsed = false,
+  tone = 'default',
+}) => (
   <NavLink
     to={to}
     onClick={onClose}
+    title={collapsed ? label : undefined}
     className={({ isActive }) =>
-      `w-full h-9 px-2.5 rounded-lg flex items-center justify-between gap-2 text-left transition-colors text-[13px] ${
+      `w-full min-h-[38px] px-2.5 rounded-[8px] flex items-center ${
+        collapsed ? 'justify-center' : 'justify-between gap-2'
+      } text-left transition-colors text-[13px] active:scale-[0.98] ${
         isActive
-          ? 'bg-[#EFF6FF] text-[#1D63ED] font-semibold border border-[#BFDBFE]/80'
-          : 'text-slate-600 hover:bg-slate-100/80 hover:text-[#0A2540] font-medium'
+          ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium border border-[var(--border-subtle)]'
+          : 'text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] font-normal border border-transparent'
       }`
     }
   >
     {({ isActive }) => (
-      <span className="flex items-center gap-2.5 min-w-0">
+      <span className={`flex items-center ${collapsed ? 'justify-center' : 'gap-2.5 min-w-0'}`}>
         <Icon
-          className={`w-4 h-4 shrink-0 ${
+          strokeWidth={1.6}
+          className={`w-[17px] h-[17px] shrink-0 ${
             isActive
-              ? 'text-[#1D63ED]'
-              : accent === 'lead'
-              ? 'text-amber-700'
-              : 'text-slate-400'
+              ? 'text-[var(--accent)]'
+              : tone === 'lead'
+              ? 'text-[var(--status-pending-text)]'
+              : 'text-[var(--text-muted)]'
           }`}
         />
-        <span className="truncate">{label}</span>
+        {!collapsed && <span className="truncate">{label}</span>}
       </span>
     )}
   </NavLink>
 );
 
-export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
-  const { profile, isMentor, isLead, signOut } = useAuth();
+export const Sidebar: React.FC<SidebarProps> = ({
+  isOpen,
+  onClose,
+  collapsed = false,
+  onToggleCollapse,
+}) => {
+  const { profile, isMentor, isLead, isAdmin, signOut } = useAuth();
   const { team } = useTeam();
+  const { bootstrap, isFeatureEnabled } = useBootstrap();
   const navigate = useNavigate();
   const { showToast } = useToast();
 
   const isLeader = Boolean(
     isLead || (team && profile && team.leaderId === profile.id) || profile?.role === 'TEAM_LEAD'
   );
+
+  const aiAssistantEnabled =
+    isMentor && isMentorAiFeatureEnabled() && isFeatureEnabled('ai_chat', true);
 
   const getInitials = (name?: string) => {
     if (!name || !name.trim()) return 'U';
@@ -88,87 +116,237 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       {isOpen && (
         <div
           onClick={onClose}
-          className="fixed inset-0 bg-[#0A2540]/40 backdrop-blur-[2px] z-40 md:hidden"
+          className="fixed inset-0 bg-slate-950/45 z-40 md:hidden"
         />
       )}
 
-      {/* 240px Fixed/Sticky Desktop Frosted Sidebar */}
+      {/* Desktop Sticky Rail + Mobile Slide Drawer */}
       <aside
-        className={`w-60 h-screen sticky top-0 frosted-chrome border-r border-[#D6E4EE] flex flex-col z-50 transition-transform duration-200 ease-in-out ${
-          isOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
-        } fixed md:sticky top-0 left-0 bg-white/95 md:bg-white/90 backdrop-blur-md`}
+        className={`${
+          collapsed ? 'md:w-[68px]' : 'md:w-[240px]'
+        } w-[240px] h-[100dvh] sticky top-0 border-r border-[var(--border-subtle)] bg-[var(--surface-nav)] flex flex-col z-50 transition-transform duration-200 ease-out ${
+          isOpen ? 'translate-x-0 shadow-[var(--shadow-modal)]' : '-translate-x-full md:translate-x-0'
+        } fixed md:sticky left-0`}
       >
-        {/* Brand Header (56px high aligned with sticky top bar) */}
-        <div className="h-14 px-4 border-b border-[#D6E4EE] flex items-center gap-2.5 shrink-0">
-          <img
-            src="/images/trackment_logo.png"
-            alt="TrackMent"
-            className="w-8 h-8 rounded-lg object-cover shadow-2xs shrink-0"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="text-[13.5px] font-bold text-[#0A2540] tracking-tight leading-none">
-              TrackMent
-            </div>
-            <div className="text-[9.5px] font-bold tracking-wider text-slate-400 mt-1 uppercase">
-              PROJECT COMPANION
-            </div>
+        {/* Brand Header (56px high aligned with Topbar) */}
+        <div
+          className={`h-14 border-b border-[var(--border-subtle)] flex items-center shrink-0 ${
+            collapsed ? 'justify-center px-2' : 'justify-between px-4 gap-2'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={bootstrap.branding.logoUrl || '/images/trackment_logo.png'}
+              alt={bootstrap.name || 'TrackMent'}
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).src = '/images/trackment_logo.png';
+              }}
+              className="w-8 h-8 rounded-[8px] object-cover shrink-0 border border-[var(--border-subtle)]"
+            />
+            {!collapsed && (
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-medium text-[var(--text-primary)] tracking-tight leading-none truncate">
+                  {bootstrap.name || 'TrackMent'}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] mt-1 truncate leading-none">
+                  {bootstrap.branding.portalSubtitle || 'Academic project workspace'}
+                </div>
+              </div>
+            )}
           </div>
+
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="hidden md:inline-flex items-center justify-center w-7 h-7 rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-subtle)] transition-colors shrink-0"
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="w-4 h-4" strokeWidth={1.6} />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" strokeWidth={1.6} />
+              )}
+            </button>
+          )}
         </div>
 
-        {/* Scrollable Navigation Groups */}
-        <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
-          {/* FACULTY NAVIGATION */}
+        {/* Navigation Groups */}
+        <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
+          {isAdmin && (
+            <div className="space-y-1">
+              {!collapsed && (
+                <div className="px-2 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                  Administration
+                </div>
+              )}
+              <SidebarNavItem
+                to="/admin"
+                label="Admin console"
+                icon={ShieldCheck}
+                onClose={onClose}
+                collapsed={collapsed}
+              />
+            </div>
+          )}
+
           {isMentor && (
             <div className="space-y-1">
-              <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                WORKSPACE
-              </div>
-              <SidebarNavItem to="/mentor/dashboard" label="Assigned Teams" icon={LayoutDashboard} onClose={onClose} />
-              <SidebarNavItem to="/mentor/queue-monitor" label="Appointment Scheduler" icon={Calendar} onClose={onClose} />
-              <SidebarNavItem to="/mentor/ledger" label="Official Ledger" icon={Layers} onClose={onClose} />
-              <SidebarNavItem to="/mentor/triage" label="Meeting Requests" icon={Clock} onClose={onClose} />
-              <SidebarNavItem to="/mentor/add-team" label="Browse & Add Teams" icon={UserPlus} onClose={onClose} />
-              {isMentor && isMentorAiFeatureEnabled() && (
-                <SidebarNavItem to="/mentor/ai-assistant" label="AI CommandBot" icon={Sparkles} onClose={onClose} />
+              {!collapsed && (
+                <div className="px-2 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                  Faculty workspace
+                </div>
+              )}
+              <SidebarNavItem
+                to="/mentor/dashboard"
+                label="Assigned teams"
+                icon={LayoutDashboard}
+                onClose={onClose}
+                collapsed={collapsed}
+              />
+              <SidebarNavItem
+                to="/mentor/queue-monitor"
+                label="Appointment scheduler"
+                icon={Calendar}
+                onClose={onClose}
+                collapsed={collapsed}
+              />
+              <SidebarNavItem
+                to="/mentor/ledger"
+                label="Official ledger"
+                icon={Layers}
+                onClose={onClose}
+                collapsed={collapsed}
+              />
+              <SidebarNavItem
+                to="/mentor/triage"
+                label="Meeting requests"
+                icon={Clock}
+                onClose={onClose}
+                collapsed={collapsed}
+              />
+              <SidebarNavItem
+                to="/mentor/add-team"
+                label="Browse & add teams"
+                icon={UserPlus}
+                onClose={onClose}
+                collapsed={collapsed}
+              />
+              {aiAssistantEnabled && (
+                <SidebarNavItem
+                  to="/mentor/ai-assistant"
+                  label="AI command bot"
+                  icon={Sparkles}
+                  onClose={onClose}
+                  collapsed={collapsed}
+                />
               )}
             </div>
           )}
 
-          {/* STUDENT & TEAM LEAD UNIFIED WORKSPACE */}
-          {!isMentor && (
-            <div className="space-y-3">
+          {!isMentor && !isAdmin && (
+            <div className="space-y-4">
               <div className="space-y-1">
-                <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  WORKSPACE
-                </div>
+                {!collapsed && (
+                  <div className="px-2 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                    Workspace
+                  </div>
+                )}
                 <SidebarNavItem
                   to={isLeader ? '/lead/dashboard' : '/student/dashboard'}
                   label="Dashboard"
                   icon={LayoutDashboard}
                   onClose={onClose}
+                  collapsed={collapsed}
                 />
-                <SidebarNavItem to="/student/team-info" label="Team Workspace" icon={Users} onClose={onClose} />
-                <SidebarNavItem to="/student/contributions" label="Contributions & Proof" icon={CheckCircle2} onClose={onClose} />
-                <SidebarNavItem to="/student/meeting" label="Consultations & Schedule" icon={Calendar} onClose={onClose} />
-                <SidebarNavItem to="/student/ledger" label="Official Entry Ledger" icon={Layers} onClose={onClose} />
-                <SidebarNavItem to="/student/leader-votes" label="Peer Reviews" icon={Vote} onClose={onClose} />
+                <SidebarNavItem
+                  to="/student/team-info"
+                  label="Team workspace"
+                  icon={Users}
+                  onClose={onClose}
+                  collapsed={collapsed}
+                />
+                <SidebarNavItem
+                  to="/student/contributions"
+                  label="Contributions & proof"
+                  icon={CheckCircle2}
+                  onClose={onClose}
+                  collapsed={collapsed}
+                />
+                <SidebarNavItem
+                  to="/student/meeting"
+                  label="Consultations & schedule"
+                  icon={Calendar}
+                  onClose={onClose}
+                  collapsed={collapsed}
+                />
+                <SidebarNavItem
+                  to="/student/ledger"
+                  label="Official entry ledger"
+                  icon={Layers}
+                  onClose={onClose}
+                  collapsed={collapsed}
+                />
+                <SidebarNavItem
+                  to="/student/leader-votes"
+                  label="Peer reviews"
+                  icon={Vote}
+                  onClose={onClose}
+                  collapsed={collapsed}
+                />
               </div>
 
-              {/* PRIVILEGED LEAD GOVERNANCE FEATURES (Only shown if user is Team Lead) */}
               {isLeader && (
-                <div className="space-y-1 pt-2 border-t border-slate-100">
-                  <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-amber-700 flex items-center justify-between">
-                    <span>LEAD PRIVILEGES</span>
-                    <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#B45309] text-[9px] font-bold font-mono">
-                      LEAD
-                    </span>
-                  </div>
-
-                  <SidebarNavItem to="/lead/review" label="Review Submissions" icon={FileText} onClose={onClose} accent="lead" />
-                  <SidebarNavItem to="/lead/progress" label="Progress Tracking" icon={TrendingUp} onClose={onClose} accent="lead" />
-                  <SidebarNavItem to="/lead/join-requests" label="Join Requests" icon={Inbox} onClose={onClose} accent="lead" />
-                  <SidebarNavItem to="/team-formation/browse-students?isRecruitingMode=true" label="Invite Candidates" icon={UserPlus} onClose={onClose} accent="lead" />
-                  <SidebarNavItem to="/lead/browse-mentors" label="Find Mentor" icon={Award} onClose={onClose} accent="lead" />
+                <div className="space-y-1 pt-3 border-t border-[var(--border-subtle)]">
+                  {!collapsed && (
+                    <div className="px-2 pb-1 text-[11px] font-medium text-[var(--status-pending-text)] flex items-center justify-between">
+                      <span>Lead controls</span>
+                      <span className="px-1.5 py-0.5 rounded-[4px] bg-[var(--status-pending-bg)] text-[var(--status-pending-text)] text-[10px] font-medium">
+                        Lead
+                      </span>
+                    </div>
+                  )}
+                  <SidebarNavItem
+                    to="/lead/review"
+                    label="Review submissions"
+                    icon={FileText}
+                    onClose={onClose}
+                    collapsed={collapsed}
+                    tone="lead"
+                  />
+                  <SidebarNavItem
+                    to="/lead/progress"
+                    label="Progress tracking"
+                    icon={TrendingUp}
+                    onClose={onClose}
+                    collapsed={collapsed}
+                    tone="lead"
+                  />
+                  <SidebarNavItem
+                    to="/lead/join-requests"
+                    label="Join requests"
+                    icon={Inbox}
+                    onClose={onClose}
+                    collapsed={collapsed}
+                    tone="lead"
+                  />
+                  <SidebarNavItem
+                    to="/team-formation/browse-students?isRecruitingMode=true"
+                    label="Invite candidates"
+                    icon={UserPlus}
+                    onClose={onClose}
+                    collapsed={collapsed}
+                    tone="lead"
+                  />
+                  <SidebarNavItem
+                    to="/lead/browse-mentors"
+                    label="Find mentor"
+                    icon={Award}
+                    onClose={onClose}
+                    collapsed={collapsed}
+                    tone="lead"
+                  />
                 </div>
               )}
             </div>
@@ -176,27 +354,33 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
         </nav>
 
         {/* Bottom User Card & Quick Profile */}
-        <div className="p-3 border-t border-[#D6E4EE] shrink-0 bg-white/70 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              navigate('/profile/edit');
-            }}
-            className="flex items-center gap-2.5 min-w-0 flex-1 text-left group rounded-lg p-1 -m-1 hover:bg-slate-50 transition-colors"
-          >
-            <div className="w-8 h-8 rounded-lg bg-[#0F4C81] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs">
-              {getInitials(profile?.fullName)}
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-[#0A2540] truncate group-hover:text-[#1D63ED] transition-colors">
-                {profile?.fullName || 'User'}
+        <div
+          className={`p-3 border-t border-[var(--border-subtle)] shrink-0 bg-[var(--surface-elevated)] flex items-center ${
+            collapsed ? 'justify-center' : 'justify-between gap-2'
+          }`}
+        >
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                navigate('/profile/edit');
+              }}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-[8px] p-1 -m-1 hover:bg-[var(--surface-subtle)] transition-colors"
+            >
+              <div className="w-8 h-8 rounded-[8px] bg-[var(--accent)] text-white flex items-center justify-center font-medium text-xs shrink-0">
+                {getInitials(profile?.fullName)}
               </div>
-              <div className="text-[11px] font-mono text-slate-400 truncate">
-                {profile?.usn || profile?.facultyCode || (isMentor ? 'Faculty' : 'Member')}
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                  {profile?.fullName || 'User'}
+                </div>
+                <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                  {profile?.usn || profile?.facultyCode || (isMentor ? 'Faculty' : 'Member')}
+                </div>
               </div>
-            </div>
-          </button>
+            </button>
+          )}
 
           <button
             type="button"
@@ -206,11 +390,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
               showToast('Logged out.', 'info');
               navigate('/login');
             }}
-            title="Sign Out"
-            aria-label="Sign Out"
-            className="w-8 h-8 rounded-lg border border-[#D6E4EE] bg-white hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-slate-400 flex items-center justify-center transition-colors shrink-0"
+            title="Sign out"
+            aria-label="Sign out"
+            className="w-8 h-8 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--status-danger-bg)] hover:text-[var(--status-danger-text)] text-[var(--text-muted)] flex items-center justify-center transition-colors shrink-0 tap-target"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-3.5 h-3.5" strokeWidth={1.6} />
           </button>
         </div>
       </aside>

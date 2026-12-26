@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState } from 'react';
 
 export type MascotMood =
   | 'happy'
@@ -24,15 +24,19 @@ export const FluidMascot: React.FC<FluidMascotProps> = ({
 }) => {
   const [isBlinking, setIsBlinking] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
+  const blinkTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    const blinkInterval = setInterval(() => {
-      setIsBlinking(true);
-      setTimeout(() => setIsBlinking(false), 140);
-    }, 3400);
-
-    return () => clearInterval(blinkInterval);
-  }, []);
+  const handleInteraction = () => {
+    if (blinkTimerRef.current !== null) {
+      window.clearTimeout(blinkTimerRef.current);
+    }
+    setIsBlinking(true);
+    blinkTimerRef.current = window.setTimeout(() => {
+      setIsBlinking(false);
+      blinkTimerRef.current = null;
+    }, 140);
+    onTap?.();
+  };
 
   const s = size;
   const isExcited = mood === 'excited';
@@ -69,14 +73,18 @@ export const FluidMascot: React.FC<FluidMascotProps> = ({
         role="button"
         tabIndex={0}
         aria-label={`TrackMent companion mascot, feeling ${mood}`}
-        onClick={onTap}
+        onClick={handleInteraction}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            onTap?.();
+            handleInteraction();
           }
         }}
-        onMouseEnter={() => setIsHovered(true)}
+        onMouseEnter={() => {
+          if (typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches) {
+            setIsHovered(true);
+          }
+        }}
         onMouseLeave={() => setIsHovered(false)}
         style={{
           width: s,
@@ -87,11 +95,11 @@ export const FluidMascot: React.FC<FluidMascotProps> = ({
           alignItems: 'center',
           justifyContent: 'center',
           transform: isHovered
-            ? 'scale(1.06) translateY(-4px)'
+            ? 'scale(1.04) translateY(-2px)'
             : isExcited
-            ? 'scale(1.04) translateY(-3px)'
+            ? 'scale(1.02)'
             : 'none',
-          transition: 'transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1)',
+          transition: 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       >
         {/* Organic fluid cobalt-cyan body matching styles.css and fluid_mascot.dart */}

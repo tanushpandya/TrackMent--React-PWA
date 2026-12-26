@@ -17,15 +17,17 @@ export const LoginCallbackScreen: React.FC = () => {
 
   if (status === 'loading' || (status === 'ready' && !isMentor && !isAdmin && teamLoading && team === null)) {
     return (
-      <div className="min-h-screen grid place-items-center bg-[#EAF4F7] dark:bg-[#0B1522] px-4">
-        <div className="surface-card p-8 text-center max-w-sm w-full">
+      <div className="min-h-[100dvh] grid place-items-center bg-[var(--surface-canvas)] text-[var(--text-primary)] px-4">
+        <div className="surface-card rounded-[14px] p-8 text-center max-w-sm w-full space-y-3">
           <img
             src="/images/trackment_logo.png"
             alt="TrackMent"
-            className="w-12 h-12 mx-auto mb-4 rounded-xl object-cover shadow-md"
+            className="w-12 h-12 mx-auto rounded-[10px] object-cover border border-[var(--border-subtle)]"
           />
-          <div className="text-[15px] font-bold text-[#102F48] dark:text-[#E7F0F7]">Completing Sign-In...</div>
-          <div className="text-xs text-[#48647D] dark:text-[#A9BDD0] mt-1">
+          <div className="text-[15px] font-medium text-[var(--text-primary)]">
+            Completing sign-in
+          </div>
+          <div className="text-xs text-[var(--text-secondary)]">
             Verifying your institutional credentials
           </div>
         </div>
@@ -35,6 +37,10 @@ export const LoginCallbackScreen: React.FC = () => {
 
   if (status === 'guest' || !user) {
     return <Navigate to="/login" replace />;
+  }
+
+  if (status === 'needsInstitution') {
+    return <Navigate to="/onboarding/institution" replace />;
   }
 
   if (isAdmin) {

@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { Upload, Plus, X, Link as LinkIcon, FileText, CheckCircle2, AlertTriangle, Loader2, FileCheck } from 'lucide-react';
+import { Upload, Plus, X, Link as LinkIcon, FileCheck } from 'lucide-react';
 import { Modal } from '../../components/common/Modal';
+import { ProgressButton } from '../../components/common/MotionPrimitives';
+import { ErrorStateView, SlowNetworkProgress } from '../../components/common/StateViews';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
 import { ContributionService } from '../../services/contribution.service';
-import { StorageService } from '../../services/storage.service';
+import { StorageService, UploadPhase } from '../../services/storage.service';
 
 interface SubmitContributionModalProps {
   isOpen: boolean;
@@ -29,6 +31,7 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
   const [files, setFiles] = useState<File[]>([]);
   const [loading, setLoading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadPhase, setUploadPhase] = useState<UploadPhase | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const addLink = () => {
@@ -36,8 +39,8 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
     if (!clean) return;
     try {
       const parsed = new URL(clean);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        setErrorMsg('Only valid http:// or https:// links are permitted.');
+      if (parsed.protocol !== 'https:') {
+        setErrorMsg('Only HTTPS (https://) links are permitted.');
         return;
       }
       if (links.length >= 10) {
@@ -107,10 +110,12 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
     if (pendingLink) {
       try {
         const parsed = new URL(pendingLink);
-        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !finalLinks.includes(pendingLink)) {
+        if (parsed.protocol === 'https:' && !finalLinks.includes(pendingLink)) {
           finalLinks.push(pendingLink);
         }
-      } catch (_) {}
+      } catch {
+        // ignore invalid pending URL
+      }
     }
 
     let createdContribId: number | null = null;
@@ -135,6 +140,7 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
           teamId: team.id,
           contributionId: contrib.id,
           file,
+          onPhase: setUploadPhase,
         });
         uploadedPaths.push(uploadedFile.storagePath);
         const currentProgress = 30 + Math.round(((i + 1) / files.length) * 65);
@@ -169,6 +175,7 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
     } finally {
       setLoading(false);
       setUploadProgress(0);
+      setUploadPhase(null);
     }
   };
 
@@ -181,20 +188,12 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
       maxWidth={580}
     >
       {errorMsg && (
-        <div
-          role="alert"
-          aria-live="assertive"
-          style={{
-            padding: '10px 14px',
-            borderRadius: 12,
-            background: '#FBECEB',
-            color: '#B34F5C',
-            fontSize: 12.5,
-            fontWeight: 650,
-            marginBottom: 16,
-          }}
-        >
-          {errorMsg}
+        <div className="mb-4 error-shake">
+          <ErrorStateView
+            title="Unable to submit deliverable"
+            message={errorMsg}
+            cause="user"
+          />
         </div>
       )}
 
@@ -348,39 +347,42 @@ export const SubmitContributionModal: React.FC<SubmitContributionModalProps> = (
           )}
         </div>
 
-        {/* Upload Progress Bar */}
+        {/* Upload Phase & Progress Indicator (Cystron #5 Slow Network) */}
         {loading && (
-          <div style={{ marginTop: 16 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700, color: '#0B4D88', marginBottom: 4 }}>
-              <span>Uploading deliverables & evidence...</span>
-              <span>{uploadProgress}%</span>
-            </div>
-            <div style={{ width: '100%', height: 6, borderRadius: 99, background: '#D5E8EF', overflow: 'hidden' }}>
-              <div
-                style={{
-                  width: `${uploadProgress}%`,
-                  height: '100%',
-                  background: 'linear-gradient(90deg, #0B4D88, #22B6C5)',
-                  transition: 'width 0.2s ease',
-                }}
+          <div className="mt-4 space-y-2.5">
+            {uploadPhase ? (
+              <SlowNetworkProgress
+                phase={uploadPhase}
+                fileName={files[0]?.name}
               />
-            </div>
+            ) : (
+              <div>
+                <div className="flex justify-between text-xs font-medium text-[var(--accent)] mb-1">
+                  <span>Submitting deliverable...</span>
+                  <span className="font-mono tabular-nums">{uploadProgress}%</span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-[var(--surface-subtle)] overflow-hidden">
+                  <div
+                    className="h-full bg-[var(--accent)] transition-all duration-200"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 24 }}>
+        <div className="flex justify-end gap-2.5 mt-6">
           <button type="button" onClick={onClose} disabled={loading} className="btn">
             Cancel
           </button>
-          <button type="submit" disabled={loading} className="btn btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            {loading ? (
-              <>
-                <Loader2 size={15} className="spin" /> Submitting...
-              </>
-            ) : (
-              'Submit for Review ↗'
-            )}
-          </button>
+          <ProgressButton
+            type="submit"
+            busy={loading}
+            progressLabel="Submitting..."
+            idleContent={<span>Submit for review</span>}
+            className="btn btn-primary"
+          />
         </div>
       </form>
     </Modal>

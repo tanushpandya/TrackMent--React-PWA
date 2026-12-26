@@ -1,17 +1,6 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Users,
-  Plus,
-  Search,
-  Mail,
-  Loader2,
-  RefreshCw,
-  CheckCircle2,
-  XCircle,
-  Building,
-  User,
-} from 'lucide-react';
+import { Mail, Plus, RefreshCw, Search, Users, Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
@@ -19,6 +8,7 @@ import { TeamService } from '../../services/team.service';
 import { TeamInvitationModel } from '../../types';
 import { AppCard } from '../../components/common/AppCard';
 import { MascotCompanionBanner } from '../../components/mascot/MascotCompanionBanner';
+import { EmptyStateView, SkeletonBlock } from '../../components/common/StateViews';
 import { formatUserError } from '../../utils/errorSanitizer';
 
 export const BeforeTeamScreen: React.FC = () => {
@@ -31,7 +21,6 @@ export const BeforeTeamScreen: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [respondingId, setRespondingId] = useState<number | null>(null);
 
-  // If user already has a team, route to dashboard immediately
   useEffect(() => {
     if (team) {
       navigate('/student/dashboard', { replace: true });
@@ -77,315 +66,174 @@ export const BeforeTeamScreen: React.FC = () => {
   const firstName = profile?.fullName ? profile.fullName.split(' ')[0] : 'Student';
 
   return (
-    <div style={{ minHeight: '100vh', padding: '24px 16px 36px', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-      {/* Top Status & Notification Header */}
-      <div
-        style={{
-          width: '100%',
-          maxWidth: '480px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: '16px',
-        }}
-      >
-        <div style={{ fontSize: '15px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
-          Team Onboarding
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <button
-            type="button"
-            onClick={() => navigate('/team-formation/invitations')}
-            style={{
-              position: 'relative',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              borderRadius: '999px',
-              background: invitations.length > 0 ? '#EFF6FF' : 'white',
-              border: '1px solid var(--color-border)',
-              color: invitations.length > 0 ? 'var(--color-primary)' : 'var(--color-text-secondary)',
-              fontSize: '12px',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            <Mail size={14} />
-            <span>Invites</span>
-            {invitations.length > 0 && (
-              <span
-                style={{
-                  background: '#BE123C',
-                  color: 'white',
-                  borderRadius: '999px',
-                  padding: '1px 6px',
-                  fontSize: '10px',
-                  fontWeight: 800,
-                }}
-              >
-                {invitations.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={loadInvitations}
-            title="Refresh invitations"
-            style={{
-              width: '32px',
-              height: '32px',
-              borderRadius: '50%',
-              background: 'white',
-              border: '1px solid var(--color-border)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              color: 'var(--color-text-secondary)',
-            }}
-          >
-            <RefreshCw size={14} className={loading ? 'spin' : ''} />
-          </button>
-        </div>
-      </div>
-
-      <div style={{ width: '100%', maxWidth: '480px' }}>
-        {/* Mascot Banner */}
-        <div style={{ marginBottom: '20px' }}>
-          <MascotCompanionBanner
-            defaultMood="thinking"
-            defaultMessage="There’s a team out there for your idea."
-          />
-        </div>
-
-        {/* Central Action Card */}
-        <AppCard style={{ padding: '32px 24px', textAlign: 'center' }}>
-          {/* Groups Icon */}
-          <div
-            style={{
-              width: '72px',
-              height: '72px',
-              borderRadius: '50%',
-              background: 'rgba(11, 77, 136, 0.08)',
-              color: 'var(--color-primary)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              margin: '0 auto 20px',
-            }}
-          >
-            <Users size={36} />
+    <div className="min-h-[100dvh] bg-[var(--surface-canvas)] text-[var(--text-primary)] px-4 sm:px-6 py-6 sm:py-10">
+      <div className="max-w-4xl mx-auto space-y-6">
+        {/* Top Onboarding Header */}
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h1 className="text-[18px] font-medium text-[var(--text-primary)]">
+              Team onboarding
+            </h1>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Form your own squad or accept a team invitation
+            </p>
           </div>
-
-          <h2
-            style={{
-              fontSize: '22px',
-              fontWeight: 800,
-              color: 'var(--color-text-primary)',
-              letterSpacing: '-0.02em',
-              margin: '0 0 8px 0',
-            }}
-          >
-            Welcome, {firstName}!
-          </h2>
-          <p
-            style={{
-              margin: '0 0 24px 0',
-              fontSize: '13.5px',
-              color: 'var(--color-text-secondary)',
-              lineHeight: 1.5,
-            }}
-          >
-            Create your own team as leader or browse recruiting cohorts to send a join request.
-          </p>
-
-          {/* Pending Invitations Banner (if any) */}
-          {invitations.length > 0 && (
-            <div
-              style={{
-                background: 'rgba(11, 77, 136, 0.06)',
-                border: '1.5px solid rgba(11, 77, 136, 0.2)',
-                borderRadius: '12px',
-                padding: '16px',
-                textAlign: 'left',
-                marginBottom: '24px',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                  color: 'var(--color-primary)',
-                  marginBottom: '12px',
-                }}
-              >
-                <Mail size={16} />
-                You have {invitations.length} pending team invitation{invitations.length > 1 ? 's' : ''}
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {invitations.map((inv) => (
-                  <div
-                    key={inv.id}
-                    style={{
-                      background: 'white',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: '8px',
-                      padding: '12px',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                      <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--color-text-primary)' }}>
-                        {inv.teamName || `Team #${inv.teamId}`}
-                      </div>
-                      {inv.leaderBranch && (
-                        <span
-                          style={{
-                            background: 'var(--color-canvas)',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            color: 'var(--color-primary)',
-                            padding: '2px 6px',
-                            borderRadius: '4px',
-                          }}
-                        >
-                          {inv.leaderBranch}
-                        </span>
-                      )}
-                    </div>
-
-                    {inv.projectTitle && (
-                      <div style={{ fontSize: '12.5px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                        {inv.projectTitle}
-                      </div>
-                    )}
-                    {inv.leaderName && (
-                      <div style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                        Invited by {inv.leaderName}
-                      </div>
-                    )}
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '10px' }}>
-                      <button
-                        disabled={respondingId === inv.id}
-                        onClick={() => handleRespond(inv.id, false, inv.teamName || 'Team')}
-                        style={{
-                          padding: '6px',
-                          borderRadius: '6px',
-                          background: 'transparent',
-                          border: '1px solid var(--color-danger)',
-                          color: 'var(--color-danger)',
-                          fontSize: '12px',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Decline
-                      </button>
-                      <button
-                        disabled={respondingId === inv.id}
-                        onClick={() => handleRespond(inv.id, true, inv.teamName || 'Team')}
-                        style={{
-                          padding: '6px',
-                          borderRadius: '6px',
-                          background: 'var(--color-primary)',
-                          color: 'white',
-                          border: 'none',
-                          fontSize: '12px',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '4px',
-                        }}
-                      >
-                        {respondingId === inv.id ? <Loader2 size={12} className="spin" /> : 'Accept'}
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Navigation Action Buttons */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {/* Team Lead Path: Create a Team */}
+          <div className="flex items-center gap-2">
             <button
-              onClick={() => navigate('/team-formation/create-team')}
-              style={{
-                width: '100%',
-                height: '46px',
-                background: 'var(--color-primary)',
-                color: 'white',
-                border: 'none',
-                borderRadius: '8px',
-                fontSize: '14px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                boxShadow: '0 4px 0 #07335c',
-              }}
-            >
-              <Plus size={18} />
-              Create a Team
-            </button>
-
-            {/* Student Path: Browse Recruiting Teams */}
-            <button
-              onClick={() => navigate('/team-formation/browse-teams')}
-              style={{
-                width: '100%',
-                height: '46px',
-                background: 'white',
-                color: 'var(--color-text-primary)',
-                border: '1.5px solid var(--color-border)',
-                borderRadius: '8px',
-                fontSize: '14px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-              }}
-            >
-              <Search size={18} color="var(--color-text-secondary)" />
-              Browse Recruiting Teams
-            </button>
-
-            {/* Student Path: View Invitations */}
-            <button
+              type="button"
               onClick={() => navigate('/team-formation/invitations')}
-              style={{
-                width: '100%',
-                height: '46px',
-                background: 'white',
-                color: invitations.length > 0 ? 'var(--color-primary)' : 'var(--color-text-secondary)',
-                border: invitations.length > 0 ? '1.5px solid var(--color-primary)' : '1.5px solid var(--color-border)',
-                borderRadius: '8px',
-                fontSize: '14px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-              }}
+              className={`btn btn-sm ${
+                invitations.length > 0
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)]'
+              }`}
             >
-              <Mail size={18} color={invitations.length > 0 ? 'var(--color-primary)' : 'var(--color-text-secondary)'} />
-              View Invitations {invitations.length > 0 ? `(${invitations.length})` : ''}
+              <Mail className="w-3.5 h-3.5" strokeWidth={1.6} />
+              <span>Invites</span>
+              {invitations.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-[4px] bg-[var(--status-danger-text)] text-white text-[10px] font-medium">
+                  {invitations.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={loadInvitations}
+              title="Refresh invitations"
+              className="btn btn-sm w-9 px-0 tap-target"
+              aria-label="Refresh invitations"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.6} />
             </button>
           </div>
-        </AppCard>
+        </div>
+
+        {/* Dual-Layout Onboarding Hub: Single-Col Mobile / 2-Col Desktop */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+          {/* Left: Welcome + Pending Invitations */}
+          <div className="md:col-span-6 space-y-5">
+            <MascotCompanionBanner
+              defaultMood="thinking"
+              defaultMessage="Find peers for your project idea or create a squad."
+            />
+
+            <AppCard title="Pending invitations" subtitle="Incoming requests from team leads">
+              {loading ? (
+                <div className="space-y-2">
+                  <SkeletonBlock className="h-16 w-full" />
+                  <SkeletonBlock className="h-16 w-full" />
+                </div>
+              ) : invitations.length === 0 ? (
+                <EmptyStateView
+                  title="No pending invitations"
+                  reason="Browse recruiting teams or start your own team using the options alongside."
+                  ctaLabel="Browse teams"
+                  onCtaClick={() => navigate('/team-formation/browse-teams')}
+                />
+              ) : (
+                <div className="space-y-3">
+                  {invitations.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3.5 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="text-sm font-medium text-[var(--text-primary)]">
+                          {inv.teamName || `Team #${inv.teamId}`}
+                        </div>
+                        {inv.leaderBranch && (
+                          <span className="px-2 py-0.5 rounded-[4px] bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-medium">
+                            {inv.leaderBranch}
+                          </span>
+                        )}
+                      </div>
+                      {inv.projectTitle && (
+                        <div className="text-xs text-[var(--text-secondary)]">{inv.projectTitle}</div>
+                      )}
+                      {inv.leaderName && (
+                        <div className="text-[11.5px] text-[var(--text-muted)]">
+                          Invited by {inv.leaderName}
+                        </div>
+                      )}
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={respondingId === inv.id}
+                          onClick={() => handleRespond(inv.id, false, inv.teamName || 'Team')}
+                          className="btn btn-sm btn-danger"
+                        >
+                          Decline
+                        </button>
+                        <button
+                          type="button"
+                          disabled={respondingId === inv.id}
+                          onClick={() => handleRespond(inv.id, true, inv.teamName || 'Team')}
+                          className="btn btn-sm btn-primary"
+                        >
+                          {respondingId === inv.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            'Accept'
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </AppCard>
+          </div>
+
+          {/* Right: Primary Onboarding Actions */}
+          <div className="md:col-span-6">
+            <AppCard>
+              <div className="text-center space-y-3 py-2">
+                <div className="w-14 h-14 rounded-[14px] bg-[var(--accent-soft)] border border-[var(--border-subtle)] text-[var(--accent)] flex items-center justify-center mx-auto">
+                  <Users className="w-7 h-7" strokeWidth={1.6} />
+                </div>
+
+                <h2 className="text-[20px] font-medium text-[var(--text-primary)]">
+                  Welcome, {firstName}
+                </h2>
+                <p className="text-[13.5px] text-[var(--text-secondary)] leading-relaxed">
+                  Create your own squad as team lead or browse recruiting teams to send a join
+                  request.
+                </p>
+
+                <div className="space-y-3 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/team-formation/create-team')}
+                    className="btn btn-primary w-full h-11 text-[13.5px]"
+                  >
+                    <Plus className="w-4 h-4" strokeWidth={1.6} />
+                    <span>Create a team</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigate('/team-formation/browse-teams')}
+                    className="btn w-full h-11 text-[13.5px]"
+                  >
+                    <Search className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.6} />
+                    <span>Browse recruiting teams</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigate('/team-formation/invitations')}
+                    className="btn w-full h-11 text-[13.5px]"
+                  >
+                    <Mail className="w-4 h-4 text-[var(--accent)]" strokeWidth={1.6} />
+                    <span>
+                      View invitations{invitations.length > 0 ? ` (${invitations.length})` : ''}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </AppCard>
+          </div>
+        </div>
       </div>
     </div>
   );

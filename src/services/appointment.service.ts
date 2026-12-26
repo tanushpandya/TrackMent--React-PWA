@@ -1,237 +1,243 @@
-import { supabase } from './supabase';
+import { apiClient } from '../lib/apiClient';
 import { fastCache } from '../utils/cache';
 import { AppointmentModel, AppointmentStatus } from '../types';
+import { TeamSyncBroadcaster } from './teamSyncBroadcaster';
+
+const teamIdByAppointmentCache = new Map<number, number>();
+const statusByAppointmentCache = new Map<number, AppointmentStatus>();
+const requestedSlotByAppointmentCache = new Map<number, string>();
 
 export class AppointmentService {
   private static isSlotPassed(apt: AppointmentModel): boolean {
-    const raw = apt.confirmedSlot || apt.requestedSlot;
-    const ms = Date.parse(raw);
-    if (Number.isNaN(ms)) return false;
-    return ms + 30 * 60 * 1000 < Date.now();
+    const slotStr = apt.confirmedSlot || apt.requestedSlot;
+    if (!slotStr) return false;
+    const slotTime = new Date(slotStr).getTime();
+    if (Number.isNaN(slotTime)) return false;
+    return slotTime < Date.now() - 2 * 60 * 60 * 1000;
+  }
+
+  private static async fetchMentorTeamList(): Promise<{ id: number; teamName: string }[]> {
+    const res = await apiClient.getJson<{ items?: Record<string, unknown>[] }>(
+      '/api/v1/teams',
+      { queryParameters: { mode: 'default', limit: 100 } }
+    );
+    const items = Array.isArray(res?.items) ? res.items : [];
+    return items.map((t) => ({
+      id: Number(t.id),
+      teamName: String(t.team_name ?? t.teamName ?? `Team #${t.id}`),
+    }));
+  }
+
+  private static async resolveTeamId(appointmentId: number): Promise<number> {
+    const cached = teamIdByAppointmentCache.get(appointmentId);
+    if (cached) return cached;
+
+    const teams = await this.fetchMentorTeamList();
+    for (const t of teams) {
+      await this.fetchAllForTeam(t.id, t.teamName);
+      const hit = teamIdByAppointmentCache.get(appointmentId);
+      if (hit) return hit;
+    }
+
+    throw new Error('Could not resolve team for appointment update.');
   }
 
   static async request(params: {
     teamId: number;
-    requestedBy: string;
-    mentorId: string;
+    requestedBy?: string;
+    mentorId?: string;
     requestedSlot: string;
     agenda: string;
+    location?: string;
+    scheduleDirect?: boolean;
   }): Promise<AppointmentModel> {
-    fastCache.invalidate('apt_');
-    const { data, error } = await supabase
-      .from('appointments')
-      .insert({
-        team_id: params.teamId,
-        requested_by: params.requestedBy,
-        mentor_id: params.mentorId,
-        requested_slot: params.requestedSlot,
+    const data = await apiClient.postJson<Record<string, unknown>>(
+      `/api/v1/teams/${params.teamId}/appointments`,
+      {
+        slot: params.requestedSlot,
         agenda: params.agenda.trim(),
-        status: 'REQUESTED',
-      })
-      .select('*, teams(team_name)')
-      .single();
+        ...(params.location ? { location: params.location.trim() } : {}),
+        schedule_direct: Boolean(params.scheduleDirect),
+      }
+    );
 
-    if (error) throw error;
+    fastCache.invalidate('apt_');
+    TeamSyncBroadcaster.emit(params.teamId, 'appointments');
     return this.mapAppointment(data);
   }
 
   static async fetchUpcomingForTeam(teamId: number): Promise<AppointmentModel | null> {
     return fastCache.dedupe(`apt_upcoming_${teamId}`, async () => {
-      const { data } = await supabase
-        .from('appointments')
-        .select('*, teams(team_name)')
-        .eq('team_id', teamId)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (!data) return null;
-      const apt = this.mapAppointment(data);
-      if (apt.status === 'COMPLETED' || apt.status === 'CANCELLED') {
-        return null;
-      }
-      if (apt.status !== 'REJECTED' && this.isSlotPassed(apt)) {
-        return null;
-      }
-      return apt;
-    }, 15000);
+      const all = await this.fetchAllForTeam(teamId);
+      if (all.length === 0) return null;
+      const active = all.find((a) =>
+        ['REQUESTED', 'CONFIRMED', 'RESCHEDULED', 'IN_MEETING'].includes(a.status)
+      );
+      return active || all[0];
+    });
   }
 
   static async fetchLatestForTeam(teamId: number): Promise<AppointmentModel | null> {
-    const { data } = await supabase
-      .from('appointments')
-      .select('*, teams(team_name)')
-      .eq('team_id', teamId)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    return data ? this.mapAppointment(data) : null;
+    const all = await this.fetchAllForTeam(teamId);
+    return all[0] ?? null;
   }
 
-  static async fetchAllForTeam(teamId: number): Promise<AppointmentModel[]> {
-    const { data } = await supabase
-      .from('appointments')
-      .select('*, teams(team_name)')
-      .eq('team_id', teamId)
-      .order('created_at', { ascending: false });
-
-    return (data || []).map(this.mapAppointment);
+  static async fetchAllForTeam(teamId: number, knownTeamName?: string): Promise<AppointmentModel[]> {
+    const rows = await apiClient.getJson<Record<string, unknown>[]>(
+      `/api/v1/teams/${teamId}/appointments`
+    );
+    const list = Array.isArray(rows) ? rows : [];
+    const mapped = list.map((r) => {
+      const apt = this.mapAppointment(r);
+      if (!apt.teamName && knownTeamName) apt.teamName = knownTeamName;
+      return apt;
+    });
+    return mapped.sort(
+      (a, b) =>
+        new Date(b.createdAt || b.requestedSlot).getTime() -
+        new Date(a.createdAt || a.requestedSlot).getTime()
+    );
   }
 
-  static async fetchPendingForMentor(mentorId: string): Promise<AppointmentModel[]> {
-    const { data } = await supabase
-      .from('appointments')
-      .select('*, teams(team_name)')
-      .eq('mentor_id', mentorId)
-      .in('status', ['REQUESTED', 'RESCHEDULED'])
-      .order('requested_slot', { ascending: true });
-
-    return (data || [])
-      .map(this.mapAppointment)
-      .filter((apt) => !this.isSlotPassed(apt));
+  static async fetchPendingForMentor(_mentorId: string): Promise<AppointmentModel[]> {
+    const teams = await this.fetchMentorTeamList();
+    if (teams.length === 0) return [];
+    const perTeam = await Promise.all(
+      teams.map((t) => this.fetchAllForTeam(t.id, t.teamName).catch(() => [] as AppointmentModel[]))
+    );
+    return perTeam
+      .flat()
+      .filter((apt) => ['REQUESTED', 'RESCHEDULED'].includes(apt.status) && !this.isSlotPassed(apt))
+      .sort(
+        (a, b) => new Date(a.requestedSlot).getTime() - new Date(b.requestedSlot).getTime()
+      );
   }
 
-  static async fetchConfirmedForMentor(mentorId: string): Promise<AppointmentModel[]> {
-    const { data } = await supabase
-      .from('appointments')
-      .select('*, teams(team_name)')
-      .eq('mentor_id', mentorId)
-      .in('status', ['CONFIRMED', 'IN_MEETING'])
-      .order('confirmed_slot', { ascending: true });
-
-    return (data || [])
-      .map(this.mapAppointment)
-      .filter((apt) => !this.isSlotPassed(apt));
+  static async fetchConfirmedForMentor(_mentorId: string): Promise<AppointmentModel[]> {
+    const teams = await this.fetchMentorTeamList();
+    if (teams.length === 0) return [];
+    const perTeam = await Promise.all(
+      teams.map((t) => this.fetchAllForTeam(t.id, t.teamName).catch(() => [] as AppointmentModel[]))
+    );
+    return perTeam
+      .flat()
+      .filter((apt) => ['CONFIRMED', 'IN_MEETING'].includes(apt.status) && !this.isSlotPassed(apt))
+      .sort(
+        (a, b) =>
+          new Date(a.confirmedSlot || a.requestedSlot).getTime() -
+          new Date(b.confirmedSlot || b.requestedSlot).getTime()
+      );
   }
 
-  static async confirm(id: number, confirmedSlot?: string): Promise<void> {
+  static async confirm(id: number, confirmedSlot?: string, teamIdOverride?: number): Promise<void> {
+    const teamId = teamIdOverride ?? (await this.resolveTeamId(id));
+    const slot = confirmedSlot || requestedSlotByAppointmentCache.get(id);
+
+    await apiClient.patchJson(`/api/v1/teams/${teamId}/appointments/${id}`, {
+      appointment_id: id,
+      status: 'CONFIRMED',
+      ...(slot ? { confirmed_slot: slot } : {}),
+    });
+
     fastCache.invalidate('apt_');
-    let slot = confirmedSlot;
-    if (!slot) {
-      const { data } = await supabase
-        .from('appointments')
-        .select('requested_slot')
-        .eq('id', id)
-        .single();
-      slot = data?.requested_slot;
-    }
-
-    const { error } = await supabase
-      .from('appointments')
-      .update({
-        status: 'CONFIRMED',
-        confirmed_slot: slot,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id);
-
-    if (error) {
-      if (error.code === '23505') {
-        throw new Error('You already have a confirmed meeting at that exact time slot.');
-      }
-      throw error;
-    }
+    TeamSyncBroadcaster.emit(teamId, 'appointments');
   }
 
-  static async acceptReschedule(id: number): Promise<void> {
+  static async acceptReschedule(id: number, teamIdOverride?: number): Promise<void> {
+    const teamId = teamIdOverride ?? (await this.resolveTeamId(id));
+    await apiClient.patchJson(`/api/v1/teams/${teamId}/appointments/${id}`, {
+      appointment_id: id,
+      status: 'CONFIRMED',
+    });
     fastCache.invalidate('apt_');
-    const { error } = await supabase
-      .from('appointments')
-      .update({
-        status: 'CONFIRMED',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id);
-
-    if (error) throw error;
+    TeamSyncBroadcaster.emit(teamId, 'appointments');
   }
 
-  static async reject(id: number, mentorNotes?: string): Promise<void> {
+  static async reject(id: number, mentorNotes?: string, teamIdOverride?: number): Promise<void> {
+    const teamId = teamIdOverride ?? (await this.resolveTeamId(id));
+    await apiClient.patchJson(`/api/v1/teams/${teamId}/appointments/${id}`, {
+      appointment_id: id,
+      status: 'REJECTED',
+      mentor_notes: mentorNotes || null,
+    });
     fastCache.invalidate('apt_');
-    const { error } = await supabase
-      .from('appointments')
-      .update({
-        status: 'REJECTED',
-        mentor_notes: mentorNotes || null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id);
-
-    if (error) throw error;
+    TeamSyncBroadcaster.emit(teamId, 'appointments');
   }
 
-  static async cancel(id: number): Promise<void> {
+  static async cancel(id: number, teamIdOverride?: number): Promise<void> {
+    const teamId = teamIdOverride ?? (await this.resolveTeamId(id));
+    await apiClient.patchJson(`/api/v1/teams/${teamId}/appointments/${id}`, {
+      appointment_id: id,
+      status: 'CANCELLED',
+    });
     fastCache.invalidate('apt_');
-    const { error } = await supabase
-      .from('appointments')
-      .update({
-        status: 'CANCELLED',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id);
-
-    if (error) throw error;
+    TeamSyncBroadcaster.emit(teamId, 'appointments');
   }
 
-  static async reschedule(id: number, newSlot: string, mentorNotes?: string): Promise<void> {
+  static async reschedule(
+    id: number,
+    newSlot: string,
+    mentorNotes?: string,
+    teamIdOverride?: number
+  ): Promise<void> {
+    const teamId = teamIdOverride ?? (await this.resolveTeamId(id));
+    await apiClient.patchJson(`/api/v1/teams/${teamId}/appointments/${id}`, {
+      appointment_id: id,
+      status: 'RESCHEDULED',
+      confirmed_slot: newSlot,
+      mentor_notes: mentorNotes || null,
+    });
     fastCache.invalidate('apt_');
-    const { error } = await supabase
-      .from('appointments')
-      .update({
-        status: 'RESCHEDULED',
-        confirmed_slot: newSlot,
-        mentor_notes: mentorNotes || null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id);
-
-    if (error) throw error;
+    TeamSyncBroadcaster.emit(teamId, 'appointments');
   }
 
-  static async complete(id: number): Promise<void> {
-    fastCache.invalidate('apt_');
-    const { data: current } = await supabase
-      .from('appointments')
-      .select('status')
-      .eq('id', id)
-      .maybeSingle();
-
-    if (current?.status === 'CONFIRMED') {
+  static async complete(id: number, teamIdOverride?: number): Promise<void> {
+    const teamId = teamIdOverride ?? (await this.resolveTeamId(id));
+    const currentStatus = statusByAppointmentCache.get(id);
+    if (currentStatus === 'CONFIRMED') {
       try {
-        await supabase
-          .from('appointments')
-          .update({ status: 'IN_MEETING', updated_at: new Date().toISOString() })
-          .eq('id', id);
-      } catch (_) {}
+        await apiClient.patchJson(`/api/v1/teams/${teamId}/appointments/${id}`, {
+          appointment_id: id,
+          status: 'IN_MEETING',
+        });
+      } catch {
+        // Proceed straight to COMPLETED if trigger allows or transition already advanced
+      }
     }
-
-    const { error } = await supabase
-      .from('appointments')
-      .update({
-        status: 'COMPLETED',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id);
-
-    if (error) throw error;
+    await apiClient.patchJson(`/api/v1/teams/${teamId}/appointments/${id}`, {
+      appointment_id: id,
+      status: 'COMPLETED',
+    });
+    fastCache.invalidate('apt_');
+    TeamSyncBroadcaster.emit(teamId, 'appointments');
   }
 
-  private static mapAppointment(raw: any): AppointmentModel {
+  private static mapAppointment(raw: Record<string, unknown>): AppointmentModel {
+    const id = Number(raw.id);
+    const teamId = Number(raw.team_id);
+    const status = String(raw.status ?? 'REQUESTED') as AppointmentStatus;
+    const requestedSlot = String(raw.requested_slot ?? '');
+
+    if (id && teamId) {
+      teamIdByAppointmentCache.set(id, teamId);
+      statusByAppointmentCache.set(id, status);
+      if (requestedSlot) requestedSlotByAppointmentCache.set(id, requestedSlot);
+    }
+
+    const nestedTeam = raw.teams as { team_name?: string } | null | undefined;
     return {
-      id: Number(raw.id),
-      teamId: Number(raw.team_id),
-      requestedBy: raw.requested_by,
-      mentorId: raw.mentor_id,
-      requestedSlot: raw.requested_slot,
-      confirmedSlot: raw.confirmed_slot,
-      status: raw.status as AppointmentStatus,
-      agenda: raw.agenda || '',
-      mentorNotes: raw.mentor_notes,
-      queuePosition: raw.queue_position,
-      createdAt: raw.created_at,
-      updatedAt: raw.updated_at,
-      teamName: raw.teams?.team_name,
+      id,
+      teamId,
+      requestedBy: String(raw.requested_by ?? ''),
+      mentorId: String(raw.mentor_id ?? ''),
+      requestedSlot,
+      confirmedSlot: raw.confirmed_slot ? String(raw.confirmed_slot) : undefined,
+      status,
+      agenda: String(raw.agenda ?? ''),
+      mentorNotes: raw.mentor_notes ? String(raw.mentor_notes) : undefined,
+      createdAt: raw.created_at ? String(raw.created_at) : undefined,
+      updatedAt: raw.updated_at ? String(raw.updated_at) : undefined,
+      teamName: raw.team_name ? String(raw.team_name) : nestedTeam?.team_name,
     };
   }
 }

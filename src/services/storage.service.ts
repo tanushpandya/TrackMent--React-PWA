@@ -1,6 +1,18 @@
-import { supabase, PROOFS_BUCKET, REPORTS_BUCKET, MAX_FILE_SIZE_BYTES, MAX_REPORT_FILE_SIZE_BYTES } from './supabase';
+import {
+  PROOFS_BUCKET,
+  REPORTS_BUCKET,
+  MAX_FILE_SIZE_BYTES,
+  MAX_REPORT_FILE_SIZE_BYTES,
+} from '../config/constants';
+import { apiClient } from '../lib/apiClient';
 import { fastCache } from '../utils/cache';
-import { ContributionFile } from '../types';
+import { ContributionFile, TeamReportModel, TeamReportSlot } from '../types';
+
+export type UploadPhase = 'securingSlot' | 'uploading' | 'verifying' | 'completed';
+
+const filesByContributionCache = new Map<number, ContributionFile[]>();
+const teamIdByContributionCache = new Map<number, number>();
+const teamIdByStoragePathCache = new Map<string, number>();
 
 export class StorageService {
   // Canonical allowed file extensions strictly matching Supabase Storage RLS policies
@@ -141,130 +153,281 @@ export class StorageService {
     return `${(bytes / 1024).toFixed(0)} KB`;
   }
 
+  static cacheContributionFiles(
+    contributionId: number,
+    teamId: number,
+    files: ContributionFile[]
+  ): void {
+    teamIdByContributionCache.set(contributionId, teamId);
+    filesByContributionCache.set(contributionId, files);
+    for (const f of files) {
+      if (f.storagePath) {
+        teamIdByStoragePathCache.set(f.storagePath, teamId);
+      }
+    }
+  }
+
+  static registerPathTeamId(storagePath: string, teamId: number): void {
+    if (storagePath && teamId > 0) {
+      teamIdByStoragePathCache.set(storagePath, teamId);
+    }
+  }
+
+  static getTeamIdForContribution(contributionId: number): number | undefined {
+    return teamIdByContributionCache.get(contributionId);
+  }
+
+  static inferTeamIdFromStoragePath(storagePath: string): number | undefined {
+    const cached = teamIdByStoragePathCache.get(storagePath);
+    if (cached) return cached;
+    const match = storagePath.match(/team_(\d+)/);
+    if (match?.[1]) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return undefined;
+  }
+
   static async uploadProof(params: {
     teamId: number;
     contributionId: number;
     file: File;
+    onPhase?: (phase: UploadPhase) => void;
   }): Promise<ContributionFile> {
     const val = this.validateFile(params.file);
     if (!val.isValid) throw new Error(val.errorMessage);
     const sigVal = await this.validateFileSignature(params.file);
     if (!sigVal.isValid) throw new Error(sigVal.errorMessage);
 
-    const ext = this.fileExtension(params.file.name);
-    const baseName = params.file.name.substring(0, params.file.name.lastIndexOf('.')) || params.file.name;
-    const safeBaseName = baseName.replace(/[^A-Za-z0-9_-]/g, '_');
-    // Generate canonical path matching RLS foldername policy: team_{teamId}/{contributionId}/{timestamp}_{name}.{ext}
-    const path = `team_${params.teamId}/${params.contributionId}/${Date.now()}_${safeBaseName}.${ext}`;
-
     const contentType = this.getMimeType(params.file.name);
 
-    const { error: uploadError } = await supabase.storage
-      .from(PROOFS_BUCKET)
-      .upload(path, params.file, {
-        upsert: true,
-        contentType,
-      });
+    params.onPhase?.('securingSlot');
+    const intent = await apiClient.postJson<{
+      intent_id: string;
+      bucket_id: string;
+      object_path: string;
+      signed_url: string;
+      sanitized_filename?: string;
+    }>('/api/v1/storage/upload-intent', {
+      team_id: params.teamId,
+      bucket_id: PROOFS_BUCKET,
+      file_name: params.file.name,
+      mime_type: contentType,
+      size_bytes: params.file.size,
+      resource_type: 'contribution_proof',
+    });
 
-    if (uploadError) {
-      console.error('[StorageService] Upload error:', uploadError);
-      throw new Error(`Storage upload failed: ${uploadError.message}`);
-    }
+    params.onPhase?.('uploading');
+    await apiClient.putBinaryToSignedUrl(intent.signed_url, params.file, contentType);
 
-    try {
-      const { data, error: dbError } = await supabase
-        .from('contribution_files')
-        .insert({
-          contribution_id: params.contributionId,
-          storage_path: path,
-          file_name: params.file.name,
-          file_type: this.fileTypeFor(params.file.name),
-          file_size_bytes: params.file.size,
-        })
-        .select()
-        .single();
+    params.onPhase?.('verifying');
+    const confirmed = await apiClient.postJson<{
+      status: string;
+      intent_id: string;
+      bucket_id: string;
+      object_path: string;
+      file_size_bytes: number;
+      mime_type: string;
+      contribution_file_id?: number | null;
+    }>('/api/v1/storage/confirm', {
+      intent_id: intent.intent_id,
+      contribution_id: params.contributionId,
+      file_name: intent.sanitized_filename || params.file.name,
+    });
 
-      if (dbError) throw dbError;
+    params.onPhase?.('completed');
 
-      return {
-        id: Number(data.id),
-        contributionId: Number(data.contribution_id),
-        storagePath: data.storage_path,
-        fileName: data.file_name,
-        fileType: data.file_type,
-        fileSizeBytes: Number(data.file_size_bytes),
-        createdAt: data.created_at,
-      };
-    } catch (e: any) {
-      // Clean up orphaned storage object on database insertion failure
-      await supabase.storage.from(PROOFS_BUCKET).remove([path]).catch(() => {});
-      throw new Error(`Failed to associate uploaded file with deliverable: ${e.message}`);
-    }
+    const resultFile: ContributionFile = {
+      id: Number(confirmed.contribution_file_id ?? 0),
+      contributionId: params.contributionId,
+      storagePath: confirmed.object_path || intent.object_path,
+      fileName: intent.sanitized_filename || params.file.name,
+      fileType: this.fileTypeFor(params.file.name),
+      fileSizeBytes: Number(confirmed.file_size_bytes ?? params.file.size),
+      createdAt: new Date().toISOString(),
+    };
+
+    const existing = filesByContributionCache.get(params.contributionId) || [];
+    this.cacheContributionFiles(params.contributionId, params.teamId, [...existing, resultFile]);
+    return resultFile;
   }
 
-  static async getSignedUrl(storagePath: string, seconds = 120): Promise<string> {
-    return fastCache.dedupeSignedUrl(`proof_${storagePath}`, async () => {
-      const { data, error } = await supabase.storage
-        .from(PROOFS_BUCKET)
-        .createSignedUrl(storagePath, seconds);
+  static async uploadTeamReportSlot(params: {
+    teamId: number;
+    file: File;
+    slot: TeamReportSlot;
+    description: string;
+    uploadedBy?: string;
+    onPhase?: (phase: UploadPhase) => void;
+  }): Promise<TeamReportModel> {
+    const val = this.validateReportFile(params.file);
+    if (!val.isValid) throw new Error(val.errorMessage);
+    const sigVal = await this.validateFileSignature(params.file);
+    if (!sigVal.isValid) throw new Error(sigVal.errorMessage);
 
-      if (error || !data) {
-        throw error || new Error('Could not generate signed URL for document');
+    const resourceType =
+      params.slot === 'supplementary'
+        ? 'supplementary_poster'
+        : params.slot === 'tertiary'
+          ? 'tertiary_paper'
+          : 'primary_report';
+
+    params.onPhase?.('securingSlot');
+    const intent = await apiClient.postJson<{
+      intent_id: string;
+      bucket_id: string;
+      object_path: string;
+      signed_url: string;
+      sanitized_filename?: string;
+    }>('/api/v1/storage/upload-intent', {
+      team_id: params.teamId,
+      bucket_id: REPORTS_BUCKET,
+      file_name: params.file.name,
+      mime_type: 'application/pdf',
+      size_bytes: params.file.size,
+      resource_type: resourceType,
+    });
+
+    params.onPhase?.('uploading');
+    await apiClient.putBinaryToSignedUrl(intent.signed_url, params.file, 'application/pdf');
+
+    params.onPhase?.('verifying');
+    const confirmed = await apiClient.postJson<{
+      status: string;
+      object_path: string;
+      file_size_bytes: number;
+    }>('/api/v1/storage/confirm', {
+      intent_id: intent.intent_id,
+      file_name: intent.sanitized_filename || params.file.name,
+      slot: params.slot,
+      description: params.description.trim() || undefined,
+    });
+
+    params.onPhase?.('completed');
+    const finalPath = confirmed.object_path || intent.object_path;
+    this.registerPathTeamId(finalPath, params.teamId);
+
+    return {
+      slot: params.slot,
+      fileName: intent.sanitized_filename || params.file.name,
+      storagePath: finalPath,
+      fileSizeBytes: Number(confirmed.file_size_bytes ?? params.file.size),
+      description: params.description.trim(),
+      uploadedAt: new Date().toISOString(),
+      uploadedBy: params.uploadedBy || '',
+    };
+  }
+
+  static async getSignedUrl(
+    storagePath: string,
+    _seconds = 300,
+    opts?: { teamId?: number; resourceType?: string; filename?: string }
+  ): Promise<string> {
+    return fastCache.dedupeSignedUrl(`proof_${storagePath}`, async () => {
+      const res = await apiClient.getJson<{ signed_url: string }>('/api/v1/storage/download-url', {
+        queryParameters: {
+          bucket_id: PROOFS_BUCKET,
+          object_path: storagePath,
+          team_id: opts?.teamId ?? this.inferTeamIdFromStoragePath(storagePath),
+          resource_type: opts?.resourceType,
+          filename: opts?.filename,
+        },
+      });
+      if (!res?.signed_url) {
+        throw new Error('Could not generate signed URL for document');
       }
-      return data.signedUrl;
+      return res.signed_url;
     });
   }
 
-  static async getProofSignedUrl(storagePath: string, seconds = 120): Promise<string> {
-    return this.getSignedUrl(storagePath, seconds);
+  static async getProofSignedUrl(
+    storagePath: string,
+    seconds = 300,
+    opts?: { teamId?: number; resourceType?: string; filename?: string }
+  ): Promise<string> {
+    return this.getSignedUrl(storagePath, seconds, opts);
   }
 
-  static async getReportSignedUrl(storagePath: string, seconds = 120): Promise<string> {
+  static async getReportSignedUrl(
+    storagePath: string,
+    _seconds = 300,
+    opts?: { teamId?: number; resourceType?: string; filename?: string }
+  ): Promise<string> {
     return fastCache.dedupeSignedUrl(`report_${storagePath}`, async () => {
-      const { data, error } = await supabase.storage
-        .from(REPORTS_BUCKET)
-        .createSignedUrl(storagePath, seconds);
-
-      if (error || !data) {
-        throw error || new Error('Could not generate signed URL for team report');
+      const res = await apiClient.getJson<{ signed_url: string }>('/api/v1/storage/download-url', {
+        queryParameters: {
+          bucket_id: REPORTS_BUCKET,
+          object_path: storagePath,
+          team_id: opts?.teamId ?? this.inferTeamIdFromStoragePath(storagePath),
+          resource_type: opts?.resourceType,
+          filename: opts?.filename,
+        },
+      });
+      if (!res?.signed_url) {
+        throw new Error('Could not generate signed URL for team report');
       }
-      return data.signedUrl;
+      return res.signed_url;
+    });
+  }
+
+  static async deleteQuarantinedObject(
+    bucketId: typeof PROOFS_BUCKET | typeof REPORTS_BUCKET,
+    objectPath: string
+  ): Promise<void> {
+    await apiClient.deleteJson('/api/v1/storage/object', {
+      queryParameters: {
+        bucket_id: bucketId,
+        object_path: objectPath,
+      },
     });
   }
 
   static async removeProofs(paths: string[]): Promise<void> {
-    if (paths.length === 0) return;
-    try {
-      await supabase.storage.from(PROOFS_BUCKET).remove(paths);
-    } catch (err) {
-      console.warn('[StorageService] Error purging proof blobs:', err);
+    for (const objectPath of paths) {
+      try {
+        await this.deleteQuarantinedObject(PROOFS_BUCKET, objectPath);
+      } catch {
+        // Mentors/admins only; ignore cleanly for students on rollback paths
+      }
     }
   }
 
   static async removeReports(paths: string[]): Promise<void> {
-    if (paths.length === 0) return;
-    try {
-      await supabase.storage.from(REPORTS_BUCKET).remove(paths);
-    } catch (err) {
-      console.warn('[StorageService] Error purging report blobs:', err);
+    for (const objectPath of paths) {
+      try {
+        await this.deleteQuarantinedObject(REPORTS_BUCKET, objectPath);
+      } catch {
+        // Mentors/admins only
+      }
     }
   }
 
-  static async filesFor(contributionId: number): Promise<ContributionFile[]> {
-    const { data, error } = await supabase
-      .from('contribution_files')
-      .select('*')
-      .eq('contribution_id', contributionId);
+  static async filesFor(contributionId: number, teamId?: number): Promise<ContributionFile[]> {
+    const cached = filesByContributionCache.get(contributionId);
+    if (cached) return cached;
 
-    if (error) throw error;
-    return (data || []).map((d: any) => ({
-      id: Number(d.id),
-      contributionId: Number(d.contribution_id),
-      storagePath: d.storage_path,
-      fileName: d.file_name,
-      fileType: d.file_type,
-      fileSizeBytes: Number(d.file_size_bytes),
-      createdAt: d.created_at,
-    }));
+    const resolvedTeamId = teamId ?? teamIdByContributionCache.get(contributionId);
+    if (!resolvedTeamId) return [];
+
+    const rows = await apiClient.getJson<Record<string, unknown>[]>(
+      `/api/v1/teams/${resolvedTeamId}/contributions`
+    );
+    const list = Array.isArray(rows) ? rows : [];
+    for (const r of list) {
+      const cid = Number(r.id);
+      const rawFiles = Array.isArray(r.files) ? (r.files as Record<string, unknown>[]) : [];
+      const mapped: ContributionFile[] = rawFiles.map((f) => ({
+        id: Number(f.id ?? 0),
+        contributionId: Number(f.contribution_id ?? cid),
+        storagePath: String(f.storage_path ?? ''),
+        fileName: String(f.file_name ?? 'attachment'),
+        fileType: (String(f.file_type ?? 'DOCUMENT') as ContributionFile['fileType']),
+        fileSizeBytes: Number(f.file_size_bytes ?? 0),
+        createdAt: f.created_at ? String(f.created_at) : undefined,
+      }));
+      this.cacheContributionFiles(cid, resolvedTeamId, mapped);
+    }
+
+    return filesByContributionCache.get(contributionId) || [];
   }
 }

@@ -14,24 +14,21 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   actions,
 }) => {
   return (
-    <div className="flex items-start justify-between flex-wrap gap-4 mb-5">
-      <div className="max-w-2xl">
-        <div className="text-[10.5px] font-bold tracking-wider uppercase text-[#1D63ED] mb-1">
-          {eyebrow}
-        </div>
-        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0A2540] leading-tight mb-1">
+    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6">
+      <div className="space-y-1 min-w-0">
+        {eyebrow && (
+          <div className="text-[12.5px] font-medium text-[var(--accent)]">{eyebrow}</div>
+        )}
+        <h1 className="text-[22px] sm:text-[26px] font-medium tracking-tight text-[var(--text-primary)] leading-tight">
           {title}
         </h1>
-        <p className="text-[13px] text-slate-500 leading-relaxed">
-          {subtitle}
-        </p>
+        {subtitle && (
+          <p className="text-[13.5px] text-[var(--text-secondary)] leading-relaxed max-w-2xl">
+            {subtitle}
+          </p>
+        )}
       </div>
-
-      {actions && (
-        <div className="flex items-center gap-2.5 flex-wrap">
-          {actions}
-        </div>
-      )}
+      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
     </div>
   );
 };

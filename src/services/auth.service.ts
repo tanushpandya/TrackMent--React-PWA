@@ -1,15 +1,88 @@
-import { supabase, STUDENT_DOMAIN, FACULTY_DOMAIN } from './supabase';
+import { supabase } from './supabase';
+import { apiClient, ApiError } from '../lib/apiClient';
 import { ProfileModel, Role } from '../types';
+import {
+  JoinInstitutionResponse,
+  mapJoinInstitutionResponse,
+  mapMeResponse,
+  MeResponse,
+} from '../types/institution';
 import { fastCache } from '../utils/cache';
 import { isRecentGoogleStepUpClaim, validateStrongPassword } from '../utils/auth-security';
 import { detectDetailedEmailRole, parseStudentEmail, DetailedEmailRole } from '../utils/emailRole';
 
+const PASSWORD_STEPUP_KEY = 'trackment_pw_stepup';
+
+// Wire Supabase Auth strictly as the token & refresh provider for ApiClient.
+apiClient.setAccessTokenProvider(async () => {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  return session?.access_token ?? null;
+});
+
+apiClient.setSessionRefreshHandler(async () => {
+  const { data, error } = await supabase.auth.refreshSession();
+  if (error || !data.session?.access_token) {
+    return null;
+  }
+  return data.session.access_token;
+});
+
+function normalizeRole(rawRole: unknown): Role {
+  const upper = String(rawRole ?? 'STUDENT').trim().toUpperCase();
+  if (upper === 'INSTITUTION_ADMIN' || upper === 'SUPER_ADMIN' || upper === 'ADMIN') {
+    return 'ADMIN';
+  }
+  if (upper === 'TEAM_LEAD') return 'TEAM_LEAD';
+  if (upper === 'MENTOR') return 'MENTOR';
+  return 'STUDENT';
+}
+
+export function mapProfileRowToModel(
+  raw: Record<string, unknown>,
+  fallbackRole?: Role
+): ProfileModel {
+  return {
+    id: String(raw.id ?? raw.user_id ?? ''),
+    email: String(raw.email ?? ''),
+    fullName: String(raw.full_name ?? raw.fullName ?? ''),
+    role: fallbackRole || normalizeRole(raw.role),
+    usn: raw.usn ? String(raw.usn) : undefined,
+    branch: raw.branch ? String(raw.branch) : undefined,
+    section: raw.section ? String(raw.section) : undefined,
+    semester: raw.semester != null ? Number(raw.semester) : undefined,
+    department: raw.department ? String(raw.department) : undefined,
+    facultyCode: raw.faculty_code ? String(raw.faculty_code) : undefined,
+    isUsnLocked: Boolean(raw.is_usn_locked ?? (raw.usn && String(raw.usn).trim().length > 0)),
+    skills: Array.isArray(raw.skills) ? raw.skills.map(String) : [],
+    interests: Array.isArray(raw.interests) ? raw.interests.map(String) : [],
+    privacyAccepted: Boolean(raw.privacy_accepted_at || raw.privacy_accepted),
+    ageOrGuardianVerified: raw.age_or_guardian_verified !== false,
+    emailBroadcastsEnabled: raw.email_broadcasts_enabled !== false,
+    directoryDiscoverable: raw.directory_discoverable !== false,
+    createdAt: raw.created_at ? String(raw.created_at) : undefined,
+    updatedAt: raw.updated_at ? String(raw.updated_at) : undefined,
+  };
+}
+
+let preSignOutHook: (() => Promise<void>) | null = null;
+
 export class AuthService {
-  private static readonly PASSWORD_STEPUP_KEY = 'trackment_pw_stepup';
-  static isAllowedEmail(email?: string | null): boolean {
+  static setPreSignOutHook(hook: () => Promise<void>): void {
+    preSignOutHook = hook;
+  }
+
+  static isAllowedEmail(email?: string | null, allowedDomains?: string[]): boolean {
     if (!email) return false;
-    const lower = email.toLowerCase().trim();
-    return lower.endsWith(`@${STUDENT_DOMAIN}`) || lower.endsWith(`@${FACULTY_DOMAIN}`);
+    const trimmed = email.trim().toLowerCase();
+    const atIdx = trimmed.lastIndexOf('@');
+    if (atIdx <= 0 || atIdx === trimmed.length - 1) return false;
+    const domain = trimmed.slice(atIdx + 1);
+    if (!allowedDomains || allowedDomains.length === 0) {
+      return true;
+    }
+    return allowedDomains.some((allowed) => domain === allowed.trim().toLowerCase());
   }
 
   static detectDetailedEmailRole(email?: string | null): DetailedEmailRole {
@@ -22,24 +95,109 @@ export class AuthService {
 
   static detectEmailRole(email?: string | null): 'STUDENT' | 'MENTOR' {
     const detailed = detectDetailedEmailRole(email);
-    if (detailed === 'MENTOR') return 'MENTOR';
-    if (detailed === 'STUDENT') return 'STUDENT';
-    if (!email) return 'STUDENT';
-    const local = email.split('@')[0].toLowerCase();
-    return /\d/.test(local) ? 'STUDENT' : 'MENTOR';
+    return detailed === 'MENTOR' ? 'MENTOR' : 'STUDENT';
   }
 
-  static async signInWithGoogle(): Promise<void> {
+  static profileFromMe(me: MeResponse): ProfileModel | null {
+    const membershipRole = normalizeRole(me.role);
+    if (!me.profile) {
+      if (membershipRole === 'ADMIN') {
+        return {
+          id: me.userId,
+          email: me.email || '',
+          fullName: me.email ? me.email.split('@')[0] : 'Institution Administrator',
+          role: 'ADMIN',
+          skills: [],
+          interests: [],
+          privacyAccepted: true,
+          ageOrGuardianVerified: true,
+          emailBroadcastsEnabled: true,
+          directoryDiscoverable: false,
+        };
+      }
+      return null;
+    }
+
+    const mapped = mapProfileRowToModel(
+      me.profile,
+      membershipRole === 'ADMIN' ? 'ADMIN' : undefined
+    );
+    if (typeof window !== 'undefined' && me.userId) {
+      try {
+        sessionStorage.setItem(`trackment_offline_profile_${me.userId}`, JSON.stringify(mapped));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return mapped;
+  }
+
+  static getOfflineCachedProfile(userId: string): ProfileModel | null {
+    if (typeof sessionStorage === 'undefined') return null;
+    try {
+      const raw = sessionStorage.getItem(`trackment_offline_profile_${userId}`);
+      return raw ? (JSON.parse(raw) as ProfileModel) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  static async fetchMe(institutionIdOverride?: string): Promise<MeResponse> {
+    const raw = await apiClient.getJson<Record<string, unknown>>(
+      '/api/v1/me',
+      institutionIdOverride
+        ? { headers: { 'X-Institution-Id': institutionIdOverride } }
+        : undefined
+    );
+    return mapMeResponse(raw);
+  }
+
+  static async joinInstitution(params: {
+    institutionId?: string;
+    slug?: string;
+    inviteCode?: string;
+    studentIdValue?: string;
+    fullName?: string;
+    department?: string;
+    section?: string;
+    semester?: number;
+  }): Promise<JoinInstitutionResponse> {
+    const payload: Record<string, unknown> = {};
+    if (params.institutionId) payload.institution_id = params.institutionId;
+    if (params.slug) payload.slug = params.slug.trim().toLowerCase();
+    if (params.inviteCode) payload.invite_code = params.inviteCode.trim();
+    if (params.studentIdValue) payload.student_id_value = params.studentIdValue.trim().toUpperCase();
+    if (params.fullName) payload.full_name = params.fullName.trim();
+    if (params.department) payload.department = params.department.trim();
+    if (params.section) payload.section = params.section.trim();
+    if (params.semester != null) payload.semester = params.semester;
+
+    const raw = await apiClient.postJson<Record<string, unknown>>(
+      '/api/v1/institutions/join',
+      payload,
+      params.institutionId
+        ? { headers: { 'X-Institution-Id': params.institutionId } }
+        : { skipTenantHeader: true }
+    );
+    return mapJoinInstitutionResponse(raw);
+  }
+
+  static async signInWithGoogle(hostedDomainHint?: string): Promise<void> {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const redirectUrl = import.meta.env.VITE_APP_URL || origin;
+
+    const queryParams: Record<string, string> = {
+      prompt: 'select_account',
+    };
+    if (hostedDomainHint && hostedDomainHint.trim()) {
+      queryParams.hd = hostedDomainHint.trim().toLowerCase();
+    }
+
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: redirectUrl,
-        queryParams: {
-          hd: STUDENT_DOMAIN, // Strictly restricts Google account picker to @rvce.edu.in
-          prompt: 'select_account',
-        },
+        redirectTo: `${redirectUrl}/login-callback`,
+        queryParams,
       },
     });
     if (error) throw error;
@@ -47,170 +205,168 @@ export class AuthService {
 
   static async signInWithPassword(
     email: string,
-    password: string
-  ): Promise<{ user: any; profile: ProfileModel | null }> {
+    password: string,
+    turnstileToken?: string | null
+  ): Promise<{ user: { id: string; email?: string } | null; profile: ProfileModel | null; me?: MeResponse }> {
     const cleanEmail = email.trim().toLowerCase();
-    if (!this.isAllowedEmail(cleanEmail)) {
-      throw new Error('Please use your official @rvce.edu.in institutional email.');
-    }
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: cleanEmail,
-      password,
+    const res = await apiClient.postJson<{
+      access_token: string;
+      refresh_token: string;
+      user_id: string;
+    }>(
+      '/api/v1/auth/login',
+      {
+        email: cleanEmail,
+        password,
+        ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
+      },
+      { skipAuth: true, skipTenantHeader: true }
+    );
+
+    const { data, error } = await supabase.auth.setSession({
+      access_token: res.access_token,
+      refresh_token: res.refresh_token,
     });
     if (error) throw error;
-    if (!data.user) throw new Error('Authentication failed.');
 
-    const profile = await this.loadProfile(data.user.id, data.user);
-    return { user: data.user, profile };
+    fastCache.invalidate('profile_');
+    try {
+      const me = await this.fetchMe();
+      const profile = this.profileFromMe(me);
+      return { user: data.user ?? { id: res.user_id, email: cleanEmail }, profile, me };
+    } catch (err) {
+      if (err instanceof ApiError && err.isNoMembership) {
+        return { user: data.user ?? { id: res.user_id, email: cleanEmail }, profile: null };
+      }
+      throw err;
+    }
   }
 
   static async signOut(): Promise<void> {
-    fastCache.invalidate();
-    this.clearPasswordChangeVerification();
-    if (typeof window !== 'undefined') {
+    if (preSignOutHook) {
       try {
-        sessionStorage.clear();
-        for (let i = localStorage.length - 1; i >= 0; i--) {
-          const key = localStorage.key(i);
-          if (key && key.startsWith('trackment_')) {
-            localStorage.removeItem(key);
+        await preSignOutHook();
+      } catch {
+        // Ignore push token deregistration errors on sign-out
+      }
+    }
+
+    fastCache.invalidate();
+    if (typeof window !== 'undefined') {
+      const themePref = localStorage.getItem('trackment_theme');
+      const expiredNotice = sessionStorage.getItem('trackment_session_expired_notice');
+      const draftEntries: Array<[string, string]> = [];
+      if (expiredNotice) {
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const k = sessionStorage.key(i);
+          if (k && (k.startsWith('trackment_form_draft_') || k === 'trackment_session_expired_notice')) {
+            const v = sessionStorage.getItem(k);
+            if (v !== null) draftEntries.push([k, v]);
           }
         }
-      } catch (_) {}
+      }
+
+      sessionStorage.clear();
+      for (const [k, v] of draftEntries) {
+        sessionStorage.setItem(k, v);
+      }
+
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        if (key && key !== 'trackment_theme' && (key.startsWith('trackment_') || key.startsWith('sb-'))) {
+          localStorage.removeItem(key);
+        }
+      }
+      if (themePref) {
+        localStorage.setItem('trackment_theme', themePref);
+      }
     }
-    const { error } = await supabase.auth.signOut();
-    if (error) throw error;
+
+    await supabase.auth.signOut();
   }
 
-  static async loadProfile(userId: string, authUser?: { email?: string | null; app_metadata?: Record<string, unknown>; user_metadata?: Record<string, unknown> } | null): Promise<ProfileModel | null> {
+  static async logoutAllDevices(): Promise<void> {
+    await apiClient.postJson('/api/v1/me/logout-all');
+    await this.signOut();
+  }
+
+  static async loadProfile(
+    userId: string,
+    _authUser?: {
+      email?: string | null;
+      app_metadata?: Record<string, unknown>;
+      user_metadata?: Record<string, unknown>;
+    } | null
+  ): Promise<ProfileModel | null> {
     return fastCache.dedupe(`profile_${userId}`, async () => {
-      const { data: initialData, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .maybeSingle();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
 
-      // QA-004 Fix: Distinguish network/500 errors from "no row" (PGRST116)
-      if (error) {
-        if (typeof window !== 'undefined') {
-          try {
-            const cached = sessionStorage.getItem(`trackment_offline_profile_${userId}`);
-            if (cached) return JSON.parse(cached);
-          } catch (_) {}
-        }
-        throw error;
-      }
-
-      let data = initialData;
-      if (!data) {
+      if (session?.user?.id === userId) {
         try {
-          const user = (await supabase.auth.getUser()).data.user;
-          if (user?.email) {
-            const byEmail = await supabase
-              .from('profiles')
-              .select('*')
-              .ilike('email', user.email.trim())
-              .maybeSingle();
-            if (byEmail.error && byEmail.error.code !== 'PGRST116') {
-              throw byEmail.error;
-            }
-            data = byEmail.data;
-          }
+          const me = await this.fetchMe();
+          return this.profileFromMe(me);
         } catch (err) {
-          console.warn('Fallback profile lookup by email failed:', err);
+          if (err instanceof ApiError && err.isOffline) {
+            return this.getOfflineCachedProfile(userId);
+          }
+          throw err;
         }
       }
 
-      const resolvedUser = authUser ?? (await supabase.auth.getUser()).data.user;
-      const isAppMetaAdmin = String(resolvedUser?.app_metadata?.role || '').toUpperCase() === 'ADMIN';
-
-      if (!data) {
-        if (isAppMetaAdmin && resolvedUser) {
-          const fallbackAdmin: ProfileModel = {
-            id: userId,
-            email: resolvedUser.email || '',
-            fullName:
-              (resolvedUser.user_metadata?.full_name as string) ||
-              (resolvedUser.user_metadata?.name as string) ||
-              resolvedUser.email?.split('@')[0] ||
-              'College Admin',
-            role: 'ADMIN',
-            skills: [],
-            interests: [],
-            privacyAccepted: true,
-            ageOrGuardianVerified: true,
-          };
-          return fallbackAdmin;
-        }
-        return null;
-      }
-
-      const rawRole = String(data.role || '').toUpperCase();
-      const role: Role = isAppMetaAdmin || rawRole === 'ADMIN' ? 'ADMIN' : (rawRole as Role);
-
-      const mapped: ProfileModel = {
-        id: data.id,
-        email: data.email || '',
-        fullName: data.full_name || '',
-        role,
-        usn: data.usn,
-        branch: data.branch,
-        section: data.section,
-        semester: data.semester,
-        department: data.department,
-        facultyCode: data.faculty_code,
-        isUsnLocked: Boolean(data.usn && String(data.usn).trim().length > 0),
-        skills: data.skills || [],
-        interests: data.interests || [],
-        privacyAccepted: Boolean(data.privacy_accepted_at || data.privacy_accepted),
-        ageOrGuardianVerified: data.age_or_guardian_verified !== false,
-        emailBroadcastsEnabled: data.email_broadcasts_enabled !== false,
-        directoryDiscoverable: data.directory_discoverable !== false,
-        createdAt: data.created_at,
-        updatedAt: data.updated_at,
-      };
-
-      if (typeof window !== 'undefined') {
-        try {
-          sessionStorage.setItem(`trackment_offline_profile_${userId}`, JSON.stringify(mapped));
-        } catch (_) {}
-      }
-
-      return mapped;
+      // Non-self lookup (e.g., TeamContext loading assigned mentor profile) -> FastAPI mentors directory
+      return this.fetchProfile(userId);
     });
   }
 
   static async refreshProfile(userId: string): Promise<ProfileModel | null> {
-    // QA-011 Fix: Invalidate profile cache before refreshing profile
     fastCache.invalidate(`profile_${userId}`);
     return this.loadProfile(userId);
   }
 
   static async fetchProfile(userId: string): Promise<ProfileModel | null> {
-    const { data } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', userId)
-      .maybeSingle();
-    if (!data) return null;
-    return {
-      id: data.id,
-      email: data.email || '',
-      fullName: data.full_name || '',
-      role: data.role as Role,
-      usn: data.usn,
-      branch: data.branch,
-      section: data.section,
-      semester: data.semester,
-      skills: data.skills || [],
-      interests: data.interests || [],
-      department: data.department,
-      facultyCode: data.faculty_code,
-      privacyAccepted: Boolean(data.privacy_accepted_at || data.privacy_accepted),
-      ageOrGuardianVerified: data.age_or_guardian_verified !== false,
-      emailBroadcastsEnabled: data.email_broadcasts_enabled !== false,
-      directoryDiscoverable: data.directory_discoverable !== false,
-    };
+    const cached = fastCache.get<ProfileModel>(`profile_${userId}`);
+    if (cached) return cached;
+
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (session?.user?.id === userId) {
+        const me = await this.fetchMe();
+        return this.profileFromMe(me);
+      }
+
+      // Try mentors directory via FastAPI
+      const mentorsRes = await apiClient.getJson<{ mentors?: Record<string, unknown>[] } | Record<string, unknown>[]>(
+        '/api/v1/mentors'
+      );
+      const mentorList = Array.isArray(mentorsRes) ? mentorsRes : mentorsRes.mentors || [];
+      const foundMentor = mentorList.find((m) => String(m.id ?? '') === userId);
+      if (foundMentor) {
+        const mapped = mapProfileRowToModel(foundMentor, 'MENTOR');
+        fastCache.set(`profile_${userId}`, mapped, 60_000);
+        return mapped;
+      }
+
+      // Try active team's roster for student/teammate metadata
+      const me = await this.fetchMe().catch(() => null);
+      if (me?.teamId) {
+        const teamDetail = await apiClient
+          .getJson<{ roster?: Record<string, unknown>[] }>(`/api/v1/teams/${me.teamId}`)
+          .catch(() => null);
+        const member = teamDetail?.roster?.find((m) => String(m.id ?? m.user_id ?? '') === userId);
+        if (member) {
+          const mapped = mapProfileRowToModel(member);
+          fastCache.set(`profile_${userId}`, mapped, 60_000);
+          return mapped;
+        }
+      }
+    } catch {
+      // Fall through cleanly if lookup unavailable
+    }
+    return null;
   }
 
   static async createStudentProfile(data: {
@@ -226,71 +382,25 @@ export class AuthService {
     emailBroadcastsEnabled?: boolean;
     directoryDiscoverable?: boolean;
   }): Promise<ProfileModel> {
-    const authUser = (await supabase.auth.getUser()).data.user;
-    if (!authUser?.id || !authUser.email || !this.isAllowedEmail(authUser.email)) {
-      throw new Error('Authenticated @rvce.edu.in account required.');
-    }
+    const cleanUsn = data.usn.trim().toUpperCase();
+    const row = await apiClient.putJson<Record<string, unknown>>('/api/v1/me/profile', {
+      profile_type: 'student',
+      full_name: data.fullName.trim(),
+      usn: cleanUsn,
+      branch: data.branch.trim(),
+      section: data.section?.trim() || 'A',
+      semester: data.semester ?? 4,
+      skills: data.skills,
+      interests: data.interests,
+      privacy_accepted: data.privacyAccepted ?? true,
+      age_verified: data.ageOrGuardianVerified ?? true,
+      email_broadcasts_enabled: data.emailBroadcastsEnabled ?? true,
+      directory_discoverable: data.directoryDiscoverable ?? true,
+    });
 
-    const cleanUsn = data.usn.toUpperCase().trim();
-    const cleanEmail = authUser.email.trim().toLowerCase();
-    const fullArgs13 = {
-      p_user_id: authUser.id,
-      p_email: cleanEmail,
-      p_full_name: data.fullName.trim(),
-      p_usn: cleanUsn,
-      p_branch: data.branch,
-      p_section: data.section || null,
-      p_semester: data.semester || null,
-      p_skills: data.skills,
-      p_interests: data.interests,
-      p_privacy_accepted: data.privacyAccepted ?? true,
-      p_age_verified: data.ageOrGuardianVerified ?? true,
-      p_email_broadcasts_enabled: data.emailBroadcastsEnabled ?? true,
-      p_directory_discoverable: data.directoryDiscoverable ?? true,
-    };
-
-    let { data: res, error } = await supabase.rpc('upsert_student_profile', fullArgs13);
-
-    if (
-      error &&
-      (error.code === 'PGRST202' || error.code === '42883' || error.message?.includes('does not exist'))
-    ) {
-      const legacy9 = await supabase.rpc('upsert_student_profile', {
-        p_user_id: authUser.id,
-        p_email: cleanEmail,
-        p_full_name: data.fullName.trim(),
-        p_usn: cleanUsn,
-        p_branch: data.branch,
-        p_section: data.section || null,
-        p_semester: data.semester || null,
-        p_skills: data.skills,
-        p_interests: data.interests,
-      });
-      res = legacy9.data;
-      error = legacy9.error;
-    }
-
-    if (!error && res) {
-      fastCache.invalidate(`profile_${authUser.id}`);
-      return {
-        id: res.id,
-        email: res.email || '',
-        fullName: res.full_name || data.fullName,
-        role: 'STUDENT',
-        usn: res.usn,
-        branch: res.branch,
-        section: res.section,
-        semester: res.semester,
-        skills: res.skills || [],
-        interests: res.interests || [],
-        privacyAccepted: Boolean(res.privacy_accepted_at || data.privacyAccepted),
-        ageOrGuardianVerified: res.age_or_guardian_verified !== false,
-        emailBroadcastsEnabled: res.email_broadcasts_enabled !== false,
-        directoryDiscoverable: res.directory_discoverable !== false,
-      };
-    }
-
-    throw error || new Error('Could not create student profile. Please ensure database migrations are applied.');
+    const mapped = mapProfileRowToModel(row, 'STUDENT');
+    if (mapped.id) fastCache.invalidate(`profile_${mapped.id}`);
+    return mapped;
   }
 
   static async createFacultyProfile(data: {
@@ -300,177 +410,83 @@ export class AuthService {
     privacyAccepted?: boolean;
     emailBroadcastsEnabled?: boolean;
   }): Promise<ProfileModel> {
-    const authUser = (await supabase.auth.getUser()).data.user;
-    if (!authUser?.id || !authUser.email || !this.isAllowedEmail(authUser.email)) {
-      throw new Error('Authenticated @rvce.edu.in account required.');
-    }
-
-    const cleanCode = data.facultyCode.toUpperCase().trim();
-    const cleanEmail = authUser.email.trim().toLowerCase();
-    let { data: res, error } = await supabase.rpc('upsert_faculty_profile', {
-      p_user_id: authUser.id,
-      p_email: cleanEmail,
-      p_full_name: data.fullName.trim(),
-      p_department: data.department,
-      p_faculty_code: cleanCode,
-      p_privacy_accepted: data.privacyAccepted ?? true,
-      p_email_broadcasts_enabled: data.emailBroadcastsEnabled ?? true,
+    const row = await apiClient.putJson<Record<string, unknown>>('/api/v1/me/profile', {
+      profile_type: 'faculty',
+      full_name: data.fullName.trim(),
+      department: data.department.trim(),
+      faculty_code: data.facultyCode.trim().toUpperCase(),
+      privacy_accepted: data.privacyAccepted ?? true,
+      age_verified: true,
+      email_broadcasts_enabled: data.emailBroadcastsEnabled ?? true,
+      directory_discoverable: false,
     });
 
-    if (
-      error &&
-      (error.code === 'PGRST202' || error.code === '42883' || error.message?.includes('does not exist'))
-    ) {
-      const legacy5 = await supabase.rpc('upsert_faculty_profile', {
-        p_user_id: authUser.id,
-        p_email: cleanEmail,
-        p_full_name: data.fullName.trim(),
-        p_department: data.department,
-        p_faculty_code: cleanCode,
-      });
-      res = legacy5.data;
-      error = legacy5.error;
-    }
-
-    if (!error && res) {
-      fastCache.invalidate(`profile_${authUser.id}`);
-      return {
-        id: res.id,
-        email: res.email || '',
-        fullName: res.full_name || data.fullName,
-        role: 'MENTOR',
-        department: res.department,
-        facultyCode: res.faculty_code,
-        skills: [],
-        interests: [],
-        privacyAccepted: Boolean(res.privacy_accepted_at || data.privacyAccepted),
-        emailBroadcastsEnabled: res.email_broadcasts_enabled !== false,
-      };
-    }
-
-    throw error || new Error('Could not create faculty profile. Verified faculty registration is required.');
+    const mapped = mapProfileRowToModel(row, 'MENTOR');
+    if (mapped.id) fastCache.invalidate(`profile_${mapped.id}`);
+    return mapped;
   }
 
   static async saveProfile(profile: Partial<ProfileModel> & { id: string }): Promise<ProfileModel> {
-    const existing = await this.loadProfile(profile.id);
-    const isMentor = (existing?.role || profile.role) === 'MENTOR';
-    const authUser = (await supabase.auth.getUser()).data.user;
-    const userEmail = (authUser?.email || profile.email || existing?.email || '').trim().toLowerCase();
+    const isMentor = profile.role === 'MENTOR' || Boolean(profile.facultyCode);
 
-    if (isMentor) {
-      const code = existing?.facultyCode || profile.facultyCode?.toUpperCase().trim() || '';
-      if (authUser?.id && userEmail && code) {
-        const { error: rpcErr } = await supabase.rpc('upsert_faculty_profile', {
-          p_user_id: profile.id,
-          p_email: userEmail,
-          p_full_name: (profile.fullName || existing?.fullName || '').trim(),
-          p_department: profile.department || existing?.department || 'RVCE',
-          p_faculty_code: code,
-          p_privacy_accepted: profile.privacyAccepted ?? existing?.privacyAccepted ?? true,
-          p_email_broadcasts_enabled:
-            profile.emailBroadcastsEnabled ?? existing?.emailBroadcastsEnabled ?? true,
-        });
-        if (!rpcErr) {
-          fastCache.invalidate(`profile_${profile.id}`);
-          const reloaded = await this.loadProfile(profile.id);
-          if (reloaded) return reloaded;
+    const payload: Record<string, unknown> = isMentor
+      ? {
+          profile_type: 'faculty',
+          full_name: profile.fullName?.trim(),
+          department: profile.department?.trim(),
+          faculty_code: profile.facultyCode?.trim().toUpperCase(),
+          privacy_accepted: profile.privacyAccepted ?? true,
+          age_verified: true,
+          email_broadcasts_enabled: profile.emailBroadcastsEnabled ?? true,
         }
-      }
+      : {
+          profile_type: 'student',
+          full_name: profile.fullName?.trim(),
+          usn: profile.usn?.trim().toUpperCase(),
+          branch: profile.branch?.trim(),
+          section: profile.section?.trim(),
+          semester: profile.semester,
+          skills: profile.skills,
+          interests: profile.interests,
+          privacy_accepted: profile.privacyAccepted ?? true,
+          age_verified: profile.ageOrGuardianVerified ?? true,
+          email_broadcasts_enabled: profile.emailBroadcastsEnabled ?? true,
+          directory_discoverable: profile.directoryDiscoverable ?? true,
+        };
 
-      const payload: Record<string, any> = {
-        full_name: profile.fullName?.trim(),
-        department: profile.department,
-      };
-      if (profile.emailBroadcastsEnabled !== undefined) {
-        payload.email_broadcasts_enabled = profile.emailBroadcastsEnabled;
-      }
-      if (!existing?.facultyCode && profile.facultyCode) {
-        payload.faculty_code = profile.facultyCode.toUpperCase().trim();
-      }
-
-      const { error } = await supabase.from('profiles').update(payload).eq('id', profile.id);
-      if (error) throw error;
-    } else {
-      const usn = (existing?.usn || profile.usn || '').toUpperCase().trim();
-      if (authUser?.id && userEmail && usn) {
-        const { error: rpcErr } = await supabase.rpc('upsert_student_profile', {
-          p_user_id: profile.id,
-          p_email: userEmail,
-          p_full_name: (profile.fullName || existing?.fullName || '').trim(),
-          p_usn: usn,
-          p_branch: profile.branch || existing?.branch || 'CSE',
-          p_section: profile.section ?? existing?.section ?? null,
-          p_semester: profile.semester ?? existing?.semester ?? null,
-          p_skills: profile.skills ?? existing?.skills ?? [],
-          p_interests: profile.interests ?? existing?.interests ?? [],
-          p_privacy_accepted: profile.privacyAccepted ?? existing?.privacyAccepted ?? true,
-          p_age_verified: profile.ageOrGuardianVerified ?? existing?.ageOrGuardianVerified ?? true,
-          p_email_broadcasts_enabled:
-            profile.emailBroadcastsEnabled ?? existing?.emailBroadcastsEnabled ?? true,
-          p_directory_discoverable:
-            profile.directoryDiscoverable ?? existing?.directoryDiscoverable ?? true,
-        });
-        if (!rpcErr) {
-          fastCache.invalidate(`profile_${profile.id}`);
-          const reloaded = await this.loadProfile(profile.id);
-          if (reloaded) return reloaded;
-        }
-      }
-
-      const payload: Record<string, any> = {
-        full_name: profile.fullName?.trim(),
-        branch: profile.branch,
-        section: profile.section,
-        semester: profile.semester,
-        skills: profile.skills,
-        interests: profile.interests,
-      };
-      if (profile.emailBroadcastsEnabled !== undefined) {
-        payload.email_broadcasts_enabled = profile.emailBroadcastsEnabled;
-      }
-      if (profile.directoryDiscoverable !== undefined) {
-        payload.directory_discoverable = profile.directoryDiscoverable;
-      }
-      if (!existing?.usn && profile.usn) {
-        payload.usn = profile.usn.toUpperCase().trim();
-      }
-
-      const { error } = await supabase.from('profiles').update(payload).eq('id', profile.id);
-      if (error) throw error;
-    }
-
+    const row = await apiClient.putJson<Record<string, unknown>>('/api/v1/me/profile', payload);
     fastCache.invalidate(`profile_${profile.id}`);
-    const reloaded = await this.loadProfile(profile.id);
-    if (!reloaded) throw new Error('Could not reload profile after update');
-    return reloaded;
+    return mapProfileRowToModel(row);
   }
 
   static clearPasswordChangeVerification(): void {
-    if (typeof window === 'undefined') return;
-    try {
-      sessionStorage.removeItem(this.PASSWORD_STEPUP_KEY);
-    } catch (_) {}
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.removeItem(PASSWORD_STEPUP_KEY);
   }
 
-  static async beginPasswordChangeVerification(userId: string): Promise<void> {
-    if (typeof window !== 'undefined') {
-      try {
-        sessionStorage.setItem(
-          this.PASSWORD_STEPUP_KEY,
-          JSON.stringify({ userId, requestedAt: Date.now() })
-        );
-      } catch (_) {}
+  static async beginPasswordChangeVerification(
+    userId: string,
+    hostedDomainHint?: string
+  ): Promise<void> {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(
+        PASSWORD_STEPUP_KEY,
+        JSON.stringify({ userId, requestedAt: Date.now() })
+      );
     }
 
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const redirectUrl = import.meta.env.VITE_APP_URL || origin;
+
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: redirectUrl,
+        redirectTo: `${redirectUrl}/profile/edit?stepup=password`,
         queryParams: {
-          hd: STUDENT_DOMAIN,
           prompt: 'select_account',
+          ...(hostedDomainHint && hostedDomainHint.trim()
+            ? { hd: hostedDomainHint.trim().toLowerCase() }
+            : {}),
         },
       },
     });
@@ -481,11 +497,11 @@ export class AuthService {
   }
 
   static async isPasswordChangeAuthorized(expectedUserId?: string): Promise<boolean> {
-    if (typeof window === 'undefined') return false;
+    if (typeof sessionStorage === 'undefined') return false;
     let raw: string | null;
     try {
-      raw = sessionStorage.getItem(this.PASSWORD_STEPUP_KEY);
-    } catch (_) {
+      raw = sessionStorage.getItem(PASSWORD_STEPUP_KEY);
+    } catch {
       return false;
     }
     if (!raw) return false;
@@ -493,17 +509,24 @@ export class AuthService {
     let marker: { userId?: string; requestedAt?: number };
     try {
       marker = JSON.parse(raw);
-    } catch (_) {
+    } catch {
+      this.clearPasswordChangeVerification();
       return false;
     }
 
-    if (!marker.userId || typeof marker.requestedAt !== 'number') return false;
-    if (expectedUserId && marker.userId !== expectedUserId) return false;
+    if (typeof marker.requestedAt !== 'number') {
+      this.clearPasswordChangeVerification();
+      return false;
+    }
 
-    const { data } = await supabase.auth.getSession();
-    const session = data.session;
-    if (!session?.access_token || !session.user?.id) return false;
-    if (session.user.id !== marker.userId) return false;
+    if (expectedUserId && marker.userId !== expectedUserId) {
+      return false;
+    }
+
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session?.access_token || !session.user) return false;
 
     return isRecentGoogleStepUpClaim({
       accessToken: session.access_token,
@@ -513,20 +536,21 @@ export class AuthService {
   }
 
   static async updatePassword(newPassword: string): Promise<void> {
-    const policyError = validateStrongPassword(newPassword);
-    if (policyError) {
-      throw new Error(policyError);
+    const pwError = validateStrongPassword(newPassword);
+    if (pwError) throw new Error(pwError);
+
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session?.user) {
+      throw new Error('Authentication session required before updating password.');
     }
 
-    const { data } = await supabase.auth.getSession();
-    const sessionUserId = data.session?.user?.id;
-    if (!sessionUserId) {
-      throw new Error('Not authenticated.');
-    }
-
-    const authorized = await this.isPasswordChangeAuthorized(sessionUserId);
+    const authorized = await this.isPasswordChangeAuthorized(session.user.id);
     if (!authorized) {
-      throw new Error('Please verify your identity with Google before setting or updating a password.');
+      throw new Error(
+        'Recent Google verification required. Please verify with Google again before setting a new password.'
+      );
     }
 
     const { error } = await supabase.auth.updateUser({ password: newPassword });
@@ -534,36 +558,12 @@ export class AuthService {
     this.clearPasswordChangeVerification();
   }
 
-  static async exportPersonalData(): Promise<Record<string, any>> {
-    try {
-      const edgeRes = await supabase.functions.invoke('export-personal-data', { method: 'POST' });
-      if (!edgeRes.error && edgeRes.data && typeof edgeRes.data === 'object') {
-        return edgeRes.data as Record<string, any>;
-      }
-    } catch (_) {}
-
-    const { data, error } = await supabase.rpc('export_my_personal_data');
-    if (error) throw error;
-    if (data && typeof data === 'object') return data as Record<string, any>;
-    throw new Error('Unable to export personal data archive.');
+  static async exportPersonalData(): Promise<Record<string, unknown>> {
+    return apiClient.postJson<Record<string, unknown>>('/api/v1/account/export');
   }
 
   static async deleteAccount(): Promise<void> {
-    let deletedViaEdge = false;
-    try {
-      const edgeRes = await supabase.functions.invoke('delete-account', { method: 'POST' });
-      if (!edgeRes.error) {
-        deletedViaEdge = true;
-      }
-    } catch (_) {}
-
-    if (!deletedViaEdge) {
-      const { error } = await supabase.rpc('delete_user');
-      if (error) throw error;
-    }
-
-    try {
-      await this.signOut();
-    } catch (_) {}
+    await apiClient.deleteJson('/api/v1/account');
+    await this.signOut();
   }
 }

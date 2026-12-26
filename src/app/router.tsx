@@ -14,6 +14,7 @@ import { LoginScreen } from '../features/auth/LoginScreen';
 
 // Code-split dynamic routes - loaded on-demand
 const LoginCallbackScreen = lazy(() => import('../features/auth/LoginCallbackScreen').then(m => ({ default: m.LoginCallbackScreen })));
+const InstitutionJoinScreen = lazy(() => import('../features/auth/InstitutionJoinScreen').then(m => ({ default: m.InstitutionJoinScreen })));
 const AdminPortalScreen = lazy(() => import('../features/admin/AdminPortalScreen').then(m => ({ default: m.AdminPortalScreen })));
 const StudentProfileScreen = lazy(() => import('../features/auth/StudentProfileScreen').then(m => ({ default: m.StudentProfileScreen })));
 const FacultyProfileScreen = lazy(() => import('../features/auth/FacultyProfileScreen').then(m => ({ default: m.FacultyProfileScreen })));
@@ -64,6 +65,7 @@ const RootRedirect: React.FC = () => {
   const { team } = useTeam();
   if (status === 'loading') return null;
   if (status === 'guest' || !user) return <Navigate to="/home" replace />;
+  if (status === 'needsInstitution') return <Navigate to="/onboarding/institution" replace />;
   if (isAdmin) return <Navigate to="/admin" replace />;
   if (status === 'newUser') {
     const detected = AuthService.detectEmailRole(user?.email);
@@ -178,6 +180,16 @@ export const router = createBrowserRouter([
       <Suspense fallback={<RouteLoadingSpinner />}>
         <LoginCallbackScreen />
       </Suspense>
+    ),
+  },
+  {
+    path: '/onboarding/institution',
+    element: (
+      <ProtectedRoute>
+        <Suspense fallback={<RouteLoadingSpinner />}>
+          <InstitutionJoinScreen />
+        </Suspense>
+      </ProtectedRoute>
     ),
   },
   {

@@ -185,17 +185,17 @@ export const IdeaClustersPanel: React.FC<IdeaClustersPanelProps> = ({
             type="button"
             onClick={handleRunClustering}
             disabled={runningCluster}
-            className="h-9 px-4 rounded-lg bg-[#6D65A5] hover:bg-[#59518E] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+            className="btn btn-primary btn-sm disabled:opacity-50"
           >
             {runningCluster ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Clustering Cohort...</span>
+                <span>Clustering cohort...</span>
               </>
             ) : (
               <>
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Run AI Clustering</span>
+                <Sparkles className="w-3.5 h-3.5" strokeWidth={1.6} />
+                <span>Run AI clustering</span>
               </>
             )}
           </button>
@@ -203,35 +203,35 @@ export const IdeaClustersPanel: React.FC<IdeaClustersPanelProps> = ({
       </div>
 
       {errorMsg && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+        <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--status-danger-bg)] px-4 py-3 text-xs text-[var(--status-danger-text)] flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.6} />
           <span>{errorMsg}</span>
         </div>
       )}
 
       {loading ? (
-        <div className="surface-card py-12 text-center text-slate-500">
-          <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-[#6D65A5]" />
-          <p className="text-xs font-semibold">Loading AI similarity clusters...</p>
+        <div className="surface-card rounded-[14px] p-6 space-y-3 text-center">
+          <div className="h-5 w-48 mx-auto skeleton-shimmer rounded-[6px]" />
+          <div className="h-24 w-full skeleton-shimmer rounded-[10px]" />
         </div>
       ) : run.clusters.length === 0 ? (
-        <div className="surface-card p-10 text-center space-y-2">
-          <Layers className="w-8 h-8 text-slate-400 mx-auto" />
-          <p className="text-sm font-bold text-[#0A2540]">No Idea Clusters Found</p>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
+        <div className="surface-card rounded-[14px] p-10 text-center space-y-2">
+          <Layers className="w-8 h-8 text-[var(--text-muted)] mx-auto" strokeWidth={1.6} />
+          <p className="text-sm font-medium text-[var(--text-primary)]">No idea clusters found</p>
+          <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
             {readOnly
-              ? 'No cached AI clustering run exists yet for this semester/branch filter.'
-              : 'Click Run AI Clustering to group teams working on overlapping problem domains.'}
+              ? 'No cached clustering run exists yet for this filter.'
+              : 'Click Run AI clustering to group teams working on overlapping problem domains.'}
           </p>
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="flex items-center justify-between text-xs text-slate-500 px-1">
+          <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] px-1">
             <span>
-              Showing <strong className="text-[#0A2540]">{run.clusters.length}</strong> similarity
+              Showing <strong className="text-[var(--text-primary)]">{run.clusters.length}</strong> similarity
               cluster{run.clusters.length === 1 ? '' : 's'}
-              {run.semester ? ` · Sem ${run.semester}` : ''}
-              {run.branch ? ` · ${run.branch}` : ''}
+              {run.semester ? `, Term ${run.semester}` : ''}
+              {run.branch ? `, ${run.branch}` : ''}
             </span>
             {run.createdAt && (
               <span>Last run: {new Date(run.createdAt).toLocaleString()}</span>
@@ -242,21 +242,21 @@ export const IdeaClustersPanel: React.FC<IdeaClustersPanelProps> = ({
             {run.clusters.map((cluster, idx) => (
               <div
                 key={`${cluster.clusterTitle}-${idx}`}
-                className="surface-card p-4 border-l-4 border-l-[#6D65A5] space-y-2.5"
+                className="surface-card rounded-[14px] p-4 border-l-4 border-l-[var(--accent)] space-y-2.5"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <h4 className="text-[14px] font-bold text-[#0A2540]">
+                    <h4 className="text-[14px] font-medium text-[var(--text-primary)]">
                       {cluster.clusterTitle}
                     </h4>
                     {cluster.sharedTheme && (
-                      <div className="text-[11px] font-semibold text-[#6D65A5] mt-0.5">
+                      <div className="text-[11px] font-medium text-[var(--accent)] mt-0.5">
                         Theme: {cluster.sharedTheme}
                       </div>
                     )}
                   </div>
-                  <span className="px-2 py-0.5 rounded-full bg-[#F3F2FA] border border-[#DDD9F2] text-[#6D65A5] text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0">
-                    <Users className="w-3 h-3" />
+                  <span className="px-2 py-0.5 rounded-[6px] bg-[var(--accent-soft)] border border-[var(--border-subtle)] text-[var(--accent)] text-[11px] font-medium inline-flex items-center gap-1 shrink-0">
+                    <Users className="w-3 h-3" strokeWidth={1.6} />
                     {cluster.members.length} team{cluster.members.length === 1 ? '' : 's'}
                   </span>
                 </div>

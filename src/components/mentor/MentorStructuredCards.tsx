@@ -26,12 +26,13 @@ import {
 } from 'lucide-react';
 import { exportStructuredTableToXlsx } from '../../services/mentor-ai.service';
 import { MentorAiStructuredTable } from '../../types';
+import { sanitizeExternalUrl } from '../../utils/url';
 
 const CHART_COLORS = [
   '#0B4D88',
   '#328F81',
   '#A67827',
-  '#6D65A5',
+  '#0284C7',
   '#B34F5C',
   '#997027',
 ];
@@ -69,16 +70,22 @@ export const SafeFormattedMarkdown: React.FC<{ content: string; isUser?: boolean
           strong: ({ children }) => (
             <strong className="font-bold text-[#0A2540]">{children}</strong>
           ),
-          a: ({ href, children }) => (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[#0B4D88] underline hover:opacity-80"
-            >
-              {children}
-            </a>
-          ),
+          a: ({ href, children }) => {
+            const safeHref = sanitizeExternalUrl(href);
+            if (!safeHref) {
+              return <span className="text-[var(--text-muted)]">{children}</span>;
+            }
+            return (
+              <a
+                href={safeHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#0B4D88] underline hover:opacity-80"
+              >
+                {children}
+              </a>
+            );
+          },
           code: ({ className, children }) => {
             const isBlock = Boolean(className && className.includes('language-'));
             if (isBlock) {

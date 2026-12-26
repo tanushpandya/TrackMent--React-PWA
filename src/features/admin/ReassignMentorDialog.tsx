@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Loader2, Search, UserCheck, UserX, X } from 'lucide-react';
+import { Check, Loader2, Search, UserCheck, X } from 'lucide-react';
 import { Modal } from '../../components/common/Modal';
 import { AdminService } from '../../services/admin.service';
 import { AdminMentorOption } from '../../types/admin';
@@ -43,14 +43,15 @@ export const ReassignMentorDialog: React.FC<ReassignMentorDialogProps> = ({
   }, [mentors, searchQuery]);
 
   const handleSave = async () => {
+    if (!selectedId) {
+      setErrorMsg('Please select a faculty mentor to reassign this team.');
+      return;
+    }
     setErrorMsg(null);
     setSaving(true);
     try {
       await AdminService.reassignMentor(teamId, selectedId);
-      showToast(
-        selectedId ? `Reassigned mentor for ${teamName}.` : `Unassigned mentor from ${teamName}.`,
-        'success'
-      );
+      showToast(`Reassigned mentor for ${teamName}.`, 'success');
       onReassigned();
       onClose();
     } catch (err: unknown) {
@@ -65,7 +66,7 @@ export const ReassignMentorDialog: React.FC<ReassignMentorDialogProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={`Assign / Reassign Mentor — ${teamName}`}
-      subtitle="Select a faculty mentor or return this team to the unassigned pool."
+      subtitle="Select the replacement faculty mentor for this team."
       maxWidth={560}
     >
       <div className="space-y-4">
@@ -90,21 +91,9 @@ export const ReassignMentorDialog: React.FC<ReassignMentorDialogProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setSelectedId(null)}
-          className={`w-full p-3 rounded-xl border text-left flex items-center justify-between transition-colors ${
-            selectedId === null
-              ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#BE123C]'
-              : 'bg-slate-50 border-[#D6E4EE] text-slate-700 hover:bg-slate-100'
-          }`}
-        >
-          <div className="flex items-center gap-2 text-xs font-bold">
-            <UserX className="w-4 h-4" />
-            <span>Unassign Mentor (Move to Unassigned Pool)</span>
-          </div>
-          {selectedId === null && <Check className="w-4 h-4" />}
-        </button>
+        <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 text-[11.5px] text-slate-600">
+          Teams stay paired with a verified faculty mentor. Choose any mentor below to transfer responsibility.
+        </div>
 
         <div className="max-h-64 overflow-y-auto rounded-xl border border-[#D6E4EE] divide-y divide-slate-100 bg-white">
           {filteredMentors.length === 0 ? (
@@ -162,7 +151,7 @@ export const ReassignMentorDialog: React.FC<ReassignMentorDialogProps> = ({
           </button>
           <button
             type="button"
-            disabled={saving || selectedId === currentMentorId}
+            disabled={saving || !selectedId || selectedId === currentMentorId}
             onClick={handleSave}
             className="h-9 px-4 rounded-lg bg-[#0B4D88] hover:bg-[#093D6E] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
           >

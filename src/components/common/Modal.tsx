@@ -1,5 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useIsMobile } from '../../hooks/useBreakpoint';
 
 interface ModalProps {
   isOpen: boolean;
@@ -18,120 +20,107 @@ export const Modal: React.FC<ModalProps> = ({
   subtitle,
   children,
   footer,
-  maxWidth = 520,
+  maxWidth = 540,
 }) => {
-  const modalRef = React.useRef<HTMLDivElement>(null);
-  const previousActiveElement = React.useRef<HTMLElement | null>(null);
+  const isMobile = useIsMobile();
+  const [rendered, setRendered] = useState(isOpen);
+  const [exiting, setExiting] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setRendered(true);
+      setExiting(false);
+    } else if (rendered) {
+      setExiting(true);
+      const t = setTimeout(() => {
+        setRendered(false);
+        setExiting(false);
+      }, 150);
+      return () => clearTimeout(t);
+    }
+  }, [isOpen, rendered]);
 
   useEffect(() => {
     if (!isOpen) return;
-
-    previousActiveElement.current = document.activeElement as HTMLElement | null;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-        return;
-      }
-
-      if (e.key === 'Tab' && modalRef.current) {
-        const focusableElements = modalRef.current.querySelectorAll<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusableElements.length === 0) return;
-
-        const firstElement = focusableElements[0];
-        const lastElement = focusableElements[focusableElements.length - 1];
-
-        if (e.shiftKey) {
-          if (document.activeElement === firstElement) {
-            lastElement.focus();
-            e.preventDefault();
-          }
-        } else {
-          if (document.activeElement === lastElement) {
-            firstElement.focus();
-            e.preventDefault();
-          }
-        }
-      }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
     };
-
+    document.addEventListener('keydown', onKeyDown);
+    const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', handleKeyDown);
-
-    const timer = setTimeout(() => {
-      if (modalRef.current) {
-        const focusable =
-          modalRef.current.querySelector<HTMLElement>(
-            'input, textarea, select, button:not([aria-label="Close dialog"])'
-          ) || modalRef.current.querySelector<HTMLElement>('button');
-        if (focusable) focusable.focus();
-      }
-    }, 50);
-
     return () => {
-      document.body.style.overflow = '';
-      window.removeEventListener('keydown', handleKeyDown);
-      clearTimeout(timer);
-      if (previousActiveElement.current && typeof previousActiveElement.current.focus === 'function') {
-        previousActiveElement.current.focus();
-      }
+      document.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
     };
   }, [isOpen, onClose]);
 
-  if (!isOpen) return null;
+  if (!rendered) return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-[#0A2540]/45 backdrop-blur-[4px] animate-in fade-in duration-150"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-heading"
+      className={`fixed inset-0 z-[1000] flex ${
+        isMobile ? 'items-end justify-center p-0' : 'items-center justify-center p-4'
+      } transition-opacity duration-150 ${exiting ? 'opacity-0' : 'opacity-100'}`}
+      style={{ backgroundColor: 'rgba(15, 23, 42, 0.48)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        ref={modalRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="modal-title"
-        style={{ maxWidth }}
-        className="w-full max-h-[90vh] flex flex-col bg-white dark:bg-[#122134] rounded-2xl border border-[#D1E2EC] dark:border-[#253B56] shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+        className={`w-full bg-[var(--surface-elevated)] border border-[var(--border-subtle)] flex flex-col overflow-hidden ${
+          isMobile
+            ? 'rounded-t-[16px] rounded-b-none max-h-[90dvh]'
+            : 'rounded-[14px] max-h-[90dvh]'
+        }`}
+        style={{
+          maxWidth: isMobile ? '100%' : maxWidth,
+          boxShadow: 'var(--shadow-modal)',
+          animation: isMobile
+            ? 'sheetSlideUp 240ms var(--ease-out) both'
+            : exiting
+              ? 'popoverOut 150ms var(--ease-out) both'
+              : 'popoverIn 240ms var(--ease-out) both',
+        }}
       >
-        {/* Modal Header */}
-        <div className="px-5 py-4 flex items-start justify-between gap-4 border-b border-[#E5EEF4] dark:border-[#253B56]">
+        {isMobile && (
+          <div className="pt-2.5 pb-1 flex justify-center">
+            <span className="w-10 h-1 rounded-full bg-[var(--border-strong)]" />
+          </div>
+        )}
+        <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h3 id="modal-title" className="text-[15.5px] font-bold text-[#102F48] dark:text-[#E7F0F7] leading-snug">
+            <h2
+              id="modal-heading"
+              className="text-[16px] font-medium text-[var(--text-primary)] leading-snug"
+            >
               {title}
-            </h3>
+            </h2>
             {subtitle && (
-              <p className="text-xs text-[#48647D] dark:text-[#A9BDD0] mt-0.5 leading-relaxed">
-                {subtitle}
-              </p>
+              <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">{subtitle}</p>
             )}
           </div>
-
           <button
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="w-8 h-8 rounded-lg border border-[#D1E2EC] dark:border-[#253B56] bg-white dark:bg-[#182B42] hover:bg-slate-50 dark:hover:bg-[#1E3550] flex items-center justify-center text-[#48647D] dark:text-[#A9BDD0] hover:text-[#102F48] dark:hover:text-[#E7F0F7] transition-colors shrink-0"
+            className="tap-target inline-flex items-center justify-center w-8 h-8 -m-1 rounded-[8px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-subtle)] transition-colors shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.6} />
           </button>
         </div>
 
-        {/* Modal Body */}
-        <div className="px-5 py-4 overflow-y-auto flex-1 text-[#102F48] dark:text-[#E7F0F7]">
-          {children}
-        </div>
+        <div className="p-5 overflow-y-auto flex-1">{children}</div>
 
-        {/* Optional Modal Footer */}
         {footer && (
-          <div className="px-5 py-3.5 border-t border-[#E5EEF4] dark:border-[#253B56] bg-slate-50/70 dark:bg-[#0F1C2C] flex items-center justify-end gap-2">
+          <div className="px-5 py-3.5 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] flex items-center justify-end gap-2">
             {footer}
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

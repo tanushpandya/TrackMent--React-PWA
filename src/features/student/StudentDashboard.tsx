@@ -1,18 +1,12 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Sparkles,
-  Copy,
-  Check,
-  Star,
-  Users,
   TrendingUp,
   Calendar,
   CheckCircle,
   Award,
   AlertTriangle,
-  FileText,
-  Clock,
+  Check,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
@@ -21,10 +15,9 @@ import { ContributionService } from '../../services/contribution.service';
 import { AppointmentService } from '../../services/appointment.service';
 import { FeedbackService } from '../../services/feedback.service';
 import { TeamService } from '../../services/team.service';
-import { supabase } from '../../services/supabase';
+import { useTeamSyncSubscription } from '../../hooks/useTeamSync';
 import {
   ContributionModel,
-  ContributionStatus,
   AppointmentModel,
   FeedbackModel,
   TeamEvaluation,
@@ -33,11 +26,14 @@ import {
 import { MascotCompanionBanner } from '../../components/mascot/MascotCompanionBanner';
 import { StudentAcademicMarksCard } from '../../components/common/StudentAcademicMarksCard';
 import { ObjectivesChecklistWidget } from '../../components/dashboard/ObjectivesChecklistWidget';
+import { ContributionDetailSheet } from '../../components/common/ContributionDetailSheet';
+import { RollNumber } from '../../components/common/MotionPrimitives';
+import { EmptyStateView, SkeletonDashboard } from '../../components/common/StateViews';
 import { selectActiveMeetMeSummons } from '../../utils/feedbackFilter';
 
 export const StudentDashboard: React.FC = () => {
   const { profile, user, isLead } = useAuth();
-  const { team, members, mentor } = useTeam();
+  const { team, mentor } = useTeam();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -53,6 +49,7 @@ export const StudentDashboard: React.FC = () => {
   const [acknowledgingSummons, setAcknowledgingSummons] = useState(false);
   const [summonsAcked, setSummonsAcked] = useState(false);
   const [ackBanner, setAckBanner] = useState<{ by: string; text: string } | null>(null);
+  const [selectedContribution, setSelectedContribution] = useState<ContributionModel | null>(null);
 
   const loadDashboardData = useCallback(async () => {
     if (!team) return;
@@ -82,44 +79,9 @@ export const StudentDashboard: React.FC = () => {
 
   useEffect(() => {
     loadDashboardData();
+  }, [loadDashboardData]);
 
-    if (!team) return;
-    const channel = supabase
-      .channel(`realtime:student_dashboard_${team.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'contributions', filter: `team_id=eq.${team.id}` }, () => {
-        loadDashboardData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'appointments', filter: `team_id=eq.${team.id}` }, () => {
-        loadDashboardData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'feedback', filter: `team_id=eq.${team.id}` }, () => {
-        loadDashboardData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'team_evaluations', filter: `team_id=eq.${team.id}` }, () => {
-        loadDashboardData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'join_requests', filter: `team_id=eq.${team.id}` }, () => {
-        loadDashboardData();
-      })
-      .subscribe();
-
-    const ackChannel = supabase
-      .channel(`meeting_ack_team_${team.id}`, { config: { private: true } })
-      .on('broadcast', { event: 'meeting_ack' }, ({ payload }: any) => {
-        if (payload?.acknowledged_by) {
-          setAckBanner({
-            by: payload.acknowledged_by,
-            text: payload.summons_text || 'Mentor consultation summons acknowledged.',
-          });
-        }
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-      supabase.removeChannel(ackChannel);
-    };
-  }, [team, loadDashboardData]);
+  useTeamSyncSubscription(team?.id, 'all', loadDashboardData);
 
   const displayContributions: ContributionModel[] = contributions;
   const verifiedCount = displayContributions.filter(
@@ -160,6 +122,10 @@ export const StudentDashboard: React.FC = () => {
         issuedAt: activeSummons.createdAt,
       });
       setSummonsAcked(true);
+      setAckBanner({
+        by: profile?.fullName || user?.email || 'Team member',
+        text: activeSummons.content || 'Mandatory consultation requested',
+      });
       showToast('Summons acknowledged and team notified.', 'success');
     } catch {
       showToast('Could not broadcast acknowledgement.', 'error');
@@ -182,11 +148,15 @@ export const StudentDashboard: React.FC = () => {
       })
     : 'No Meeting Booked';
 
-  const mentorName = mentor?.fullName || 'Assigned Faculty Mentor';
+  const mentorName = mentor?.fullName || 'Assigned faculty mentor';
+
+  if (loading && contributions.length === 0 && evaluations.length === 0) {
+    return <SkeletonDashboard />;
+  }
 
   return (
     <div className="space-y-5">
-      {/* Interactive Companion Mood Orb Banner */}
+      {/* Interactive Companion Banner */}
       <MascotCompanionBanner
         mentorName={mentorName}
         defaultMessage={
@@ -196,157 +166,182 @@ export const StudentDashboard: React.FC = () => {
             ? `Upcoming meeting with ${mentorName} on ${meetingDateStr}`
             : `All milestones aligned. Keep pushing forward with your team.`
         }
-        subtitle="Your friendly project companion is cheering you on."
-        actionText="+ Submit Proof"
+        subtitle="Your project workspace summary"
+        actionText="Submit proof"
         onAction={() => navigate('/student/contributions')}
       />
 
-      {/* 4-Column Top KPI Strip (Surface Cards) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: Milestone Progress */}
-        <div className="surface-card p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-start justify-between">
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Milestone Progress</div>
+      {/* 2-col Mobile / 4-col Desktop KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="surface-card rounded-[14px] p-4 sm:p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[12px] font-medium text-[var(--text-secondary)]">
+                Milestone progress
+              </div>
               <div className="mt-1.5 flex items-baseline gap-2">
-                <span className="text-3xl font-bold font-mono text-[#0A2540] tabular-nums">
-                  {team?.currentProgressPct ?? 0}%
-                </span>
-                <span className="text-xs font-medium text-slate-500">Target: 100%</span>
+                <RollNumber
+                  value={`${team?.currentProgressPct ?? 0}%`}
+                  className="text-2xl sm:text-[28px] font-medium font-mono text-[var(--text-primary)] tabular-nums"
+                />
               </div>
             </div>
-            <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D63ED] flex items-center justify-center shrink-0">
-              <TrendingUp className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-[8px] bg-[var(--accent-soft)] border border-[var(--border-subtle)] text-[var(--accent)] hidden sm:flex items-center justify-center shrink-0">
+              <TrendingUp className="w-4 h-4" strokeWidth={1.6} />
             </div>
           </div>
-          <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
-            <span className="text-slate-500">{team?.currentProgressPct ?? 0}% Completed</span>
-            <button onClick={() => navigate('/student/team-info')} className="font-semibold text-[#1D63ED] hover:underline">
-              Workspace →
+          <div className="pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs gap-2">
+            <span className="text-[var(--text-muted)] truncate">Target 100%</span>
+            <button
+              type="button"
+              onClick={() => navigate('/student/team-info')}
+              className="font-medium text-[var(--accent)] hover:underline shrink-0"
+            >
+              Workspace
             </button>
           </div>
         </div>
 
-        {/* Card 2: Mentor Meeting */}
-        <div className="surface-card p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-start justify-between">
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Mentor Meeting</div>
+        <div className="surface-card rounded-[14px] p-4 sm:p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[12px] font-medium text-[var(--text-secondary)]">
+                Mentor meeting
+              </div>
               <div className="mt-1.5 flex items-center gap-2 flex-wrap">
-                <span className="text-3xl font-bold font-mono text-[#0A2540] tabular-nums">
+                <span className="text-xl sm:text-2xl font-medium font-mono text-[var(--text-primary)] tabular-nums">
                   {meetingTimeStr}
                 </span>
                 {upcomingMeeting && (
-                  <span className="px-2 py-0.5 rounded-md bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0] text-[11px] font-semibold font-mono inline-flex items-center gap-1">
+                  <span className="px-2 py-0.5 rounded-[6px] bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed-text)] border border-[var(--border-subtle)] text-[11px] font-medium inline-flex items-center gap-1">
                     {upcomingMeeting.status}
-                    <Check className="w-3 h-3" />
                   </span>
                 )}
               </div>
             </div>
-            <div className="w-9 h-9 rounded-lg bg-[#ECFDF5] border border-[#A7F3D0] text-[#15803D] flex items-center justify-center shrink-0">
-              <Calendar className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-[8px] bg-[var(--status-confirmed-bg)] border border-[var(--border-subtle)] text-[var(--status-confirmed-text)] hidden sm:flex items-center justify-center shrink-0">
+              <Calendar className="w-4 h-4" strokeWidth={1.6} />
             </div>
           </div>
-          <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
-            <span className="text-slate-500 truncate max-w-[150px]">{meetingDateStr}</span>
-            <button onClick={() => navigate('/student/meeting')} className="font-semibold text-[#1D63ED] hover:underline">
-              Open Scheduler →
+          <div className="pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs gap-2">
+            <span className="text-[var(--text-muted)] truncate">{meetingDateStr}</span>
+            <button
+              type="button"
+              onClick={() => navigate('/student/meeting')}
+              className="font-medium text-[var(--accent)] hover:underline shrink-0"
+            >
+              Schedule
             </button>
           </div>
         </div>
 
-        {/* Card 3: Contributions */}
-        <div className="surface-card p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-start justify-between">
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Contributions</div>
-              <div className="mt-1.5 flex items-baseline gap-2">
-                <span className="text-3xl font-bold font-mono text-[#0A2540] tabular-nums">
-                  {displayContributions.length}
-                </span>
-                <span className="px-2 py-0.5 rounded-md bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0] text-[11px] font-semibold font-mono">
-                  {verifiedCount} Verified
+        <div className="surface-card rounded-[14px] p-4 sm:p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[12px] font-medium text-[var(--text-secondary)]">
+                Contributions
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-2 flex-wrap">
+                <RollNumber
+                  value={displayContributions.length}
+                  className="text-2xl sm:text-[28px] font-medium font-mono text-[var(--text-primary)] tabular-nums"
+                />
+                <span className="px-2 py-0.5 rounded-[6px] bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed-text)] border border-[var(--border-subtle)] text-[11px] font-medium font-mono">
+                  {verifiedCount} verified
                 </span>
               </div>
             </div>
-            <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D63ED] flex items-center justify-center shrink-0">
-              <CheckCircle className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-[8px] bg-[var(--accent-soft)] border border-[var(--border-subtle)] text-[var(--accent)] hidden sm:flex items-center justify-center shrink-0">
+              <CheckCircle className="w-4 h-4" strokeWidth={1.6} />
             </div>
           </div>
-          <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
-            <span className="text-slate-500">{displayContributions.length - verifiedCount} Pending</span>
+          <div className="pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs gap-2">
+            <span className="text-[var(--text-muted)] truncate">
+              {displayContributions.length - verifiedCount} pending
+            </span>
             {isLeader ? (
               <button
+                type="button"
                 onClick={() => navigate('/lead/review')}
-                className="font-semibold text-[#B45309] hover:underline"
+                className="font-medium text-[var(--status-pending-text)] hover:underline shrink-0"
               >
-                Review Queue →
+                Review
               </button>
             ) : (
               <button
+                type="button"
                 onClick={() => navigate('/student/contributions')}
-                className="font-semibold text-[#1D63ED] hover:underline"
+                className="font-medium text-[var(--accent)] hover:underline shrink-0"
               >
-                Submit Proof →
+                Submit
               </button>
             )}
           </div>
         </div>
 
-        {/* Card 4: Cumulative Score */}
-        <div className="surface-card p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-start justify-between">
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Cumulative Score</div>
-              <div className="mt-1.5 flex items-baseline gap-2">
-                <span className="text-3xl font-bold font-mono text-[#0A2540] tabular-nums">
-                  {hasMarks && isMarksVisible ? `${total}/200` : '--/200'}
-                </span>
+        <div className="surface-card rounded-[14px] p-4 sm:p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[12px] font-medium text-[var(--text-secondary)]">
+                Cumulative score
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-2 flex-wrap">
+                <RollNumber
+                  value={hasMarks && isMarksVisible ? `${total}/200` : '--/200'}
+                  className="text-2xl sm:text-[28px] font-medium font-mono text-[var(--text-primary)] tabular-nums"
+                />
                 <span
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold font-mono ${
+                  className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium font-mono border border-[var(--border-subtle)] ${
                     hasMarks && isMarksVisible
-                      ? 'bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0]'
-                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                      ? 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed-text)]'
+                      : 'bg-[var(--surface-subtle)] text-[var(--text-secondary)]'
                   }`}
                 >
                   {hasMarks && isMarksVisible ? 'Released' : 'Pending'}
                 </span>
               </div>
             </div>
-            <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D63ED] flex items-center justify-center shrink-0">
-              <Award className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-[8px] bg-[var(--accent-soft)] border border-[var(--border-subtle)] text-[var(--accent)] hidden sm:flex items-center justify-center shrink-0">
+              <Award className="w-4 h-4" strokeWidth={1.6} />
             </div>
           </div>
-          <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
-            <span className="text-slate-500">
-              {hasMarks && isMarksVisible ? `P1: ${p1} • P2: ${p2} • P3: ${p3}` : 'Awaiting Faculty Release'}
+          <div className="pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs gap-2">
+            <span className="text-[var(--text-muted)] truncate">
+              {hasMarks && isMarksVisible ? `P1 ${p1} · P2 ${p2} · P3 ${p3}` : 'Awaiting faculty release'}
             </span>
-            <button onClick={() => navigate('/student/team-info')} className="font-semibold text-[#1D63ED] hover:underline">
-              View Rubrics →
+            <button
+              type="button"
+              onClick={() => navigate('/student/team-info')}
+              className="font-medium text-[var(--accent)] hover:underline shrink-0"
+            >
+              Rubrics
             </button>
           </div>
         </div>
       </div>
 
-      {/* Mentor Summons Alert Banner (Only shown if active summons from mentor) */}
+      {/* Mentor Summons Alert Banner */}
       {activeSummons && (
-        <div className="surface-card rounded-xl p-4 bg-gradient-to-r from-white via-[#FFF1F2]/60 to-[#FFFBEB]/50 border border-[#FECDD3] flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="surface-card rounded-[14px] p-4 bg-[var(--status-danger-bg)] border border-[var(--border-subtle)] flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-[#BE123C] text-white flex items-center justify-center shrink-0">
-              <AlertTriangle className="w-5 h-5" />
+            <div className="w-9 h-9 rounded-[8px] bg-[var(--status-danger-text)] text-white flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-4 h-4" strokeWidth={1.6} />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 rounded bg-[#BE123C] text-white text-[10px] font-bold font-mono">
-                  MENTOR SUMMONS
+                <span className="px-2 py-0.5 rounded-[4px] bg-[var(--status-danger-text)] text-white text-[11px] font-medium">
+                  Mentor summons
                 </span>
-                <span className="text-xs font-bold text-[#0A2540]">Mandatory Consultation Requested</span>
+                <span className="text-xs font-medium text-[var(--text-primary)]">
+                  Mandatory consultation requested
+                </span>
               </div>
-              <p className="text-xs text-slate-600 mt-0.5">
-                {activeSummons.content || 'Your mentor has requested an in-person meeting with your team.'}
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                {activeSummons.content || 'Your mentor requested an in-person meeting with your team.'}
               </p>
-              <p className="text-xs text-slate-500">Issued by {activeSummons.mentorName || mentorName}</p>
+              <p className="text-xs text-[var(--text-muted)]">
+                Issued by {activeSummons.mentorName || mentorName}
+              </p>
             </div>
           </div>
 
@@ -355,38 +350,39 @@ export const StudentDashboard: React.FC = () => {
               type="button"
               disabled={acknowledgingSummons || summonsAcked}
               onClick={handleAcknowledgeSummons}
-              className="h-8 px-3.5 rounded-lg border border-[#FECDD3] bg-white hover:bg-rose-50 text-[#BE123C] text-xs font-semibold transition-colors disabled:opacity-60 inline-flex items-center gap-1"
+              className="btn btn-sm"
             >
               {summonsAcked ? (
                 <>
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3.5 h-3.5" strokeWidth={1.6} />
                   <span>Acknowledged</span>
                 </>
               ) : acknowledgingSummons ? (
                 'Notifying...'
               ) : (
-                'Acknowledge & Notify Team'
+                'Acknowledge'
               )}
             </button>
             <button
+              type="button"
               onClick={() => navigate('/student/meeting')}
-              className="h-8 px-3.5 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold shadow-xs transition-colors"
+              className="btn btn-primary btn-sm"
             >
-              Review Meeting Details →
+              Review meeting details
             </button>
           </div>
         </div>
       )}
 
       {ackBanner && (
-        <div className="surface-card rounded-xl p-3.5 bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between gap-3 text-xs">
-          <div className="text-[#15803D] font-semibold">
+        <div className="surface-card rounded-[12px] p-3.5 bg-[var(--status-confirmed-bg)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs">
+          <div className="text-[var(--status-confirmed-text)] font-medium">
             <strong>{ackBanner.by}</strong> acknowledged the mentor summons: &quot;{ackBanner.text}&quot;
           </div>
           <button
             type="button"
             onClick={() => setAckBanner(null)}
-            className="text-[#15803D] font-bold hover:underline shrink-0"
+            className="text-[var(--status-confirmed-text)] font-medium hover:underline shrink-0"
           >
             Dismiss
           </button>
@@ -395,136 +391,189 @@ export const StudentDashboard: React.FC = () => {
 
       {/* 2-Column Desktop Grid (8 cols / 4 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left (8 cols): Recent Contributions Table */}
-        <div className="lg:col-span-8 surface-card rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#D6E4EE] flex items-center justify-between">
+        <div className="lg:col-span-8 surface-card rounded-[14px] overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-[14px] font-bold text-[#0A2540]">Recent Team Contributions</h2>
-              <p className="text-xs text-slate-500">Live verified proof ledger for continuous CIE evaluation</p>
+              <h2 className="text-[14.5px] font-medium text-[var(--text-primary)]">
+                Recent team contributions
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Verified proof ledger for continuous evaluation
+              </p>
             </div>
-            <div className="flex items-center gap-2">
-              {isLeader && displayContributions.some(c => c.status !== 'CONFIRMED' && (c.status as string) !== 'Verified') && (
-                <button
-                  onClick={() => navigate('/lead/review')}
-                  className="text-xs font-semibold px-2.5 py-1 rounded-md bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] hover:bg-amber-100 transition-colors"
-                >
-                  Review Pending Queue →
-                </button>
-              )}
+            <div className="flex items-center gap-3 shrink-0">
+              {isLeader &&
+                displayContributions.some(
+                  (c) => c.status !== 'CONFIRMED' && (c.status as string) !== 'Verified'
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/lead/review')}
+                    className="text-xs font-medium px-2.5 py-1 rounded-[6px] bg-[var(--status-pending-bg)] text-[var(--status-pending-text)] border border-[var(--border-subtle)]"
+                  >
+                    Review queue
+                  </button>
+                )}
               <button
+                type="button"
                 onClick={() => navigate('/student/contributions')}
-                className="text-xs font-semibold text-[#1D63ED] hover:underline"
+                className="text-xs font-medium text-[var(--accent)] hover:underline"
               >
-                + Submit Contribution →
+                Submit proof
               </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50/90 border-b border-[#D6E4EE] text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-5">Contribution &amp; Module</th>
-                  <th className="py-3 px-4">Author &amp; USN</th>
-                  <th className="py-3 px-4">Uploaded</th>
-                  <th className="py-3 px-5 text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E6EEF5] text-[13px]">
-                {displayContributions.length === 0 ? (
-                  <tr>
-                    <td colSpan={4} className="py-8 text-center text-slate-400 text-xs">
-                      No team contributions submitted yet. Click "+ Submit Contribution" to record your progress.
-                    </td>
-                  </tr>
-                ) : (
-                  displayContributions.map((c) => {
-                    const isVerified = c.status === 'CONFIRMED' || (c.status as string) === 'Verified';
-                    return (
-                      <tr key={c.id} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-3.5 px-5">
-                          <div className="font-bold text-[#0A2540]">{c.title}</div>
-                          <div className="text-xs text-slate-500 font-mono mt-0.5">
-                            {c.contribution_type || 'Core Implementation'}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-slate-600">
-                          <strong className="text-slate-800">{c.authorName || c.author_name || 'Member'}</strong>
-                        </td>
-                        <td className="py-3.5 px-4 text-xs text-slate-500 font-mono">
-                          {new Date(c.createdAt || c.created_at || Date.now()).toLocaleDateString()}
-                        </td>
-                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                          {isVerified ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-semibold font-mono bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0]">
-                              <Check className="w-3 h-3" />
-                              <span>Verified</span>
-                            </span>
-                          ) : isLeader ? (
-                            <button
-                              onClick={() => navigate('/lead/review')}
-                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-semibold font-mono bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] hover:bg-amber-100 transition-colors"
-                            >
-                              Review Now →
-                            </button>
-                          ) : (
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold font-mono bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]">
-                              Pending Review
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+          {displayContributions.length === 0 ? (
+            <div className="p-4">
+              <EmptyStateView
+                title="No team contributions yet"
+                reason="Submit your first weekly deliverable link or proof file to start logging evaluation progress."
+                ctaLabel="Submit proof"
+                onCtaClick={() => navigate('/student/contributions')}
+              />
+            </div>
+          ) : (
+            <>
+              {/* Mobile Cards (<768px) */}
+              <div className="md:hidden divide-y divide-[var(--border-subtle)]">
+                {displayContributions.slice(0, 8).map((c) => {
+                  const isVerified =
+                    c.status === 'CONFIRMED' || (c.status as string) === 'Verified';
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setSelectedContribution(c)}
+                      className="w-full p-4 text-left flex items-start justify-between gap-3 active:bg-[var(--surface-subtle)]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                          {c.title}
+                        </div>
+                        <div className="text-xs text-[var(--text-secondary)] mt-0.5">
+                          {c.authorName || c.author_name || 'Member'}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded-[6px] text-[11px] font-medium border border-[var(--border-subtle)] ${
+                          isVerified
+                            ? 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed-text)]'
+                            : 'bg-[var(--status-pending-bg)] text-[var(--status-pending-text)]'
+                        }`}
+                      >
+                        {isVerified ? 'Verified' : 'Pending'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table (>=768px) */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[var(--surface-subtle)] border-b border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--text-secondary)]">
+                      <th className="py-3 px-5">Contribution and module</th>
+                      <th className="py-3 px-4">Author</th>
+                      <th className="py-3 px-4">Uploaded</th>
+                      <th className="py-3 px-5 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)] text-[13px]">
+                    {displayContributions.map((c) => {
+                      const isVerified =
+                        c.status === 'CONFIRMED' || (c.status as string) === 'Verified';
+                      return (
+                        <tr
+                          key={c.id}
+                          onClick={() => setSelectedContribution(c)}
+                          className="hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                        >
+                          <td className="py-3.5 px-5">
+                            <div className="font-medium text-[var(--text-primary)]">{c.title}</div>
+                            <div className="text-xs text-[var(--text-muted)] font-mono mt-0.5">
+                              {c.contribution_type || 'Core implementation'}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 text-xs text-[var(--text-secondary)]">
+                            {c.authorName || c.author_name || 'Member'}
+                          </td>
+                          <td className="py-3.5 px-4 text-xs text-[var(--text-muted)] font-mono">
+                            {new Date(c.createdAt || c.created_at || Date.now()).toLocaleDateString()}
+                          </td>
+                          <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                            {isVerified ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[6px] text-xs font-medium bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed-text)] border border-[var(--border-subtle)]">
+                                <Check className="w-3 h-3" strokeWidth={1.6} />
+                                <span>Verified</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-[6px] text-xs font-medium bg-[var(--status-pending-bg)] text-[var(--status-pending-text)] border border-[var(--border-subtle)]">
+                                Pending review
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
 
-        {/* Right (4 cols): Mentor Guidance & Quick Shortcuts */}
+        {/* Right (4 cols): Mentor Guidance, Marks, Checklist & Quick Navigation */}
         <div className="lg:col-span-4 space-y-5">
-          {/* Mentor Feedback & Guidance Cards */}
-          <div className="surface-card rounded-xl p-5 space-y-3.5">
+          <div className="surface-card rounded-[14px] p-5 space-y-3.5">
             <div className="flex items-center justify-between">
-              <h2 className="text-[14.5px] font-bold text-[#0A2540]">Mentor Guidance</h2>
-              <span className="font-mono text-xs font-bold text-slate-400">{directives.length}</span>
+              <h2 className="text-[14.5px] font-medium text-[var(--text-primary)]">
+                Mentor guidance
+              </h2>
+              <span className="font-mono text-xs text-[var(--text-muted)]">
+                {directives.length}
+              </span>
             </div>
 
             {directives.length === 0 ? (
-              <div className="p-6 rounded-xl border border-[#D6E4EE] bg-slate-50/50 text-center text-xs text-slate-400">
-                No mentor guidance or directives issued yet.
-              </div>
+              <EmptyStateView
+                title="No mentor guidance yet"
+                reason="Advising notes and consultation directives appear here once published."
+              />
             ) : (
               <div className="space-y-3">
                 {directives.map((d: any, idx) => {
                   const isSummons =
-                    (d.directiveType || '').toLowerCase().includes('summons') || d.feedbackType === 'MEET_ME';
+                    (d.directiveType || '').toLowerCase().includes('summons') ||
+                    d.feedbackType === 'MEET_ME';
                   return (
                     <div
                       key={d.id || idx}
-                      className={`p-3.5 rounded-xl border space-y-1.5 ${
-                        isSummons
-                          ? 'border-[#FECDD3] bg-[#FFF1F2]/60'
-                          : 'border-[#BFDBFE] bg-[#EFF6FF]/45'
+                      className={`p-3.5 rounded-[10px] border border-[var(--border-subtle)] space-y-1.5 ${
+                        isSummons ? 'bg-[var(--status-danger-bg)]' : 'bg-[var(--accent-soft)]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
-                            isSummons ? 'bg-[#BE123C] text-white' : 'bg-[#1D63ED] text-white'
+                          className={`px-2 py-0.5 rounded-[4px] text-[10.5px] font-medium ${
+                            isSummons
+                              ? 'bg-[var(--status-danger-text)] text-white'
+                              : 'bg-[var(--accent)] text-white'
                           }`}
                         >
                           {d.directiveType || d.feedbackType || 'Directive'}
                         </span>
-                        <span className="text-[11px] text-slate-400 font-mono">
+                        <span className="text-[11px] text-[var(--text-muted)] font-mono">
                           {d.createdAt ? new Date(d.createdAt).toLocaleDateString() : ''}
                         </span>
                       </div>
-                      <div className="text-xs font-bold text-[#0A2540]">
+                      <div className="text-xs font-medium text-[var(--text-primary)]">
                         {d.mentorName || d.author || mentorName}
                       </div>
-                      <p className="text-xs text-slate-700 leading-relaxed">{d.content || d.comment}</p>
+                      <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                        {d.content || d.comment}
+                      </p>
                     </div>
                   );
                 })}
@@ -532,60 +581,77 @@ export const StudentDashboard: React.FC = () => {
             )}
           </div>
 
-          {/* Lead Governance Card (Elevated Privileges for Team Leader) */}
           {isLeader && (
-            <div className="surface-card rounded-xl p-5 space-y-3 border-amber-200/80 bg-gradient-to-b from-white to-[#FFFDF7]">
+            <div className="surface-card rounded-[14px] p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <h3 className="text-[14px] font-bold text-[#0A2540]">Lead Governance</h3>
-                  <span className="px-1.5 py-0.2 rounded bg-[#FEF3C7] text-[#B45309] text-[9.5px] font-bold font-mono">
-                    LEAD
+                  <h3 className="text-[14px] font-medium text-[var(--text-primary)]">
+                    Lead controls
+                  </h3>
+                  <span className="px-1.5 py-0.5 rounded-[4px] bg-[var(--status-pending-bg)] text-[var(--status-pending-text)] text-[10.5px] font-medium">
+                    Lead
                   </span>
                 </div>
-                <span className="text-[11px] font-semibold text-amber-700">Privileged Controls</span>
               </div>
               <div className="space-y-2">
                 <button
+                  type="button"
                   onClick={() => navigate('/lead/review')}
-                  className="w-full p-3 rounded-xl border border-[#D6E4EE] hover:border-[#1D63ED] bg-white hover:bg-[#EFF6FF]/50 flex items-center justify-between text-left transition-colors"
+                  className="w-full p-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between text-left transition-colors"
                 >
                   <div>
-                    <div className="text-xs font-bold text-[#0A2540]">Review Submissions</div>
-                    <div className="text-[11px] text-slate-500">
-                      {displayContributions.filter(c => c.status !== 'CONFIRMED' && (c.status as string) !== 'Verified').length} pending peer submissions
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      Review submissions
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {
+                        displayContributions.filter(
+                          (c) => c.status !== 'CONFIRMED' && (c.status as string) !== 'Verified'
+                        ).length
+                      }{' '}
+                      pending peer submissions
                     </div>
                   </div>
-                  <span className="text-xs font-bold text-[#1D63ED]">Review →</span>
+                  <span className="text-xs font-medium text-[var(--accent)]">Review</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => navigate('/lead/join-requests')}
-                  className="w-full p-3 rounded-xl border border-[#D6E4EE] hover:border-[#1D63ED] bg-white hover:bg-[#EFF6FF]/50 flex items-center justify-between text-left transition-colors"
+                  className="w-full p-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between text-left transition-colors"
                 >
                   <div>
-                    <div className="text-xs font-bold text-[#0A2540]">Join Requests</div>
-                    <div className="text-[11px] text-slate-500">{joinRequests.length} student application(s)</div>
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      Join requests
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {joinRequests.length} application(s)
+                    </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] font-mono text-[11px] font-bold">
+                  <span className="px-2 py-0.5 rounded-[6px] bg-[var(--status-pending-bg)] text-[var(--status-pending-text)] border border-[var(--border-subtle)] font-mono text-[11px] font-medium">
                     {joinRequests.length}
                   </span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => navigate('/team-formation/browse-students?isRecruitingMode=true')}
-                  className="w-full p-3 rounded-xl border border-[#D6E4EE] hover:border-[#1D63ED] bg-white hover:bg-[#EFF6FF]/50 flex items-center justify-between text-left transition-colors"
+                  className="w-full p-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between text-left transition-colors"
                 >
                   <div>
-                    <div className="text-xs font-bold text-[#0A2540]">Invite Candidates</div>
-                    <div className="text-[11px] text-slate-500">Discover &amp; recruit engineering peers</div>
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      Invite candidates
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      Discover unallocated peers
+                    </div>
                   </div>
-                  <span className="text-xs font-bold text-[#1D63ED]">Browse →</span>
+                  <span className="text-xs font-medium text-[var(--accent)]">Browse</span>
                 </button>
               </div>
             </div>
           )}
 
-          {/* Authentic RVCE Academic Marks Breakdown */}
           <StudentAcademicMarksCard
             evaluations={evaluations}
             team={team}
@@ -593,7 +659,6 @@ export const StudentDashboard: React.FC = () => {
             loading={loading}
           />
 
-          {/* Institutional Project Objectives Checklist */}
           {team && (
             <ObjectivesChecklistWidget
               team={team}
@@ -603,46 +668,70 @@ export const StudentDashboard: React.FC = () => {
             />
           )}
 
-          {/* Quick Member Actions */}
-          <div className="surface-card rounded-xl p-5 space-y-3">
-            <h3 className="text-[14px] font-bold text-[#0A2540]">Quick Navigation</h3>
+          <div className="surface-card rounded-[14px] p-5 space-y-3">
+            <h3 className="text-[14px] font-medium text-[var(--text-primary)]">
+              Quick navigation
+            </h3>
             <div className="space-y-2">
               <button
+                type="button"
                 onClick={() => navigate('/student/team-info')}
-                className="w-full p-3 rounded-xl border border-[#D6E4EE] hover:border-[#1D63ED] bg-slate-50/70 hover:bg-[#EFF6FF]/50 flex items-center justify-between text-left transition-colors"
+                className="w-full p-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between text-left transition-colors"
               >
                 <div>
-                  <div className="text-xs font-bold text-[#0A2540]">View Team Workspace</div>
-                  <div className="text-[11px] text-slate-500">Deliverables, checklist &amp; marks</div>
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    Team workspace
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    Deliverables, checklist and marks
+                  </div>
                 </div>
-                <span className="text-xs font-bold text-[#1D63ED]">Open →</span>
+                <span className="text-xs font-medium text-[var(--accent)]">Open</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => navigate('/student/contributions')}
-                className="w-full p-3 rounded-xl border border-[#D6E4EE] hover:border-[#1D63ED] bg-slate-50/70 hover:bg-[#EFF6FF]/50 flex items-center justify-between text-left transition-colors"
+                className="w-full p-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between text-left transition-colors"
               >
                 <div>
-                  <div className="text-xs font-bold text-[#0A2540]">Add Contribution</div>
-                  <div className="text-[11px] text-slate-500">Submit proofs &amp; code links</div>
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    Add contribution
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    Submit proofs and repository links
+                  </div>
                 </div>
-                <span className="text-xs font-bold text-[#1D63ED]">Studio →</span>
+                <span className="text-xs font-medium text-[var(--accent)]">Open</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => navigate('/student/ledger')}
-                className="w-full p-3 rounded-xl border border-[#D6E4EE] hover:border-[#1D63ED] bg-slate-50/70 hover:bg-[#EFF6FF]/50 flex items-center justify-between text-left transition-colors"
+                className="w-full p-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between text-left transition-colors"
               >
                 <div>
-                  <div className="text-xs font-bold text-[#0A2540]">Official Entry Ledger</div>
-                  <div className="text-[11px] text-slate-500">Verified consultation attendance</div>
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    Official entry ledger
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    Verified consultation attendance
+                  </div>
                 </div>
-                <span className="text-xs font-bold text-[#1D63ED]">Logs →</span>
+                <span className="text-xs font-medium text-[var(--accent)]">Logs</span>
               </button>
             </div>
           </div>
         </div>
       </div>
+
+      <ContributionDetailSheet
+        isOpen={Boolean(selectedContribution)}
+        onClose={() => setSelectedContribution(null)}
+        contribution={selectedContribution}
+        teamName={team?.teamName}
+        onDeleted={loadDashboardData}
+      />
     </div>
   );
 };

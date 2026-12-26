@@ -14,9 +14,11 @@ import {
 } from 'lucide-react';
 import { TeamModel, TeamReportModel, TeamReportSlot } from '../../types';
 import { TeamService } from '../../services/team.service';
-import { MAX_REPORT_FILE_SIZE_BYTES } from '../../services/supabase';
+import { UploadPhase } from '../../services/storage.service';
+import { MAX_REPORT_FILE_SIZE_BYTES } from '../../config/constants';
 import { AppCard } from './AppCard';
 import { SecurePdfViewerModal } from './SecurePdfViewerModal';
+import { SlowNetworkProgress } from './StateViews';
 import { formatUserError } from '../../utils/errorSanitizer';
 import { useToast } from '../../context/ToastContext';
 
@@ -41,6 +43,7 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [description, setDescription] = useState('');
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadPhase, setUploadPhase] = useState<UploadPhase | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [viewingSlot, _setViewingSlot] = useState<string | null>(null);
   const [deletingSlot, setDeletingSlot] = useState<string | null>(null);
@@ -113,6 +116,7 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
         slot: activeModalSlot.slot,
         file: selectedFile,
         description: description.trim(),
+        onPhase: setUploadPhase,
       });
       showToast(`${activeModalSlot.title} uploaded.`, 'success');
       handleCloseModal();
@@ -121,6 +125,7 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
       setErrorMsg(formatUserError(err, 'Failed to upload report. Please check network and retry.'));
     } finally {
       setIsUploading(false);
+      setUploadPhase(null);
     }
   };
 
@@ -565,6 +570,13 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
                   }}
                 />
               </div>
+
+              {isUploading && uploadPhase && (
+                <SlowNetworkProgress
+                  phase={uploadPhase}
+                  fileName={selectedFile?.name}
+                />
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>
                 <button

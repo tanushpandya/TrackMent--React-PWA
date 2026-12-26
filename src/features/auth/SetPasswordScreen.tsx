@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ShieldCheck, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useBootstrap } from '../../context/BootstrapContext';
 import { useToast } from '../../context/ToastContext';
 import { AuthService } from '../../services/auth.service';
 import { AppCard } from '../../components/common/AppCard';
@@ -9,6 +10,7 @@ import { validateStrongPassword } from '../../utils/auth-security';
 
 export const SetPasswordScreen: React.FC = () => {
   const { user } = useAuth();
+  const { bootstrap } = useBootstrap();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -44,7 +46,9 @@ export const SetPasswordScreen: React.FC = () => {
     setVerifying(true);
     setError(null);
     try {
-      await AuthService.beginPasswordChangeVerification(user.id);
+      const domainHint =
+        bootstrap.allowedEmailDomains.length === 1 ? bootstrap.allowedEmailDomains[0] : undefined;
+      await AuthService.beginPasswordChangeVerification(user.id, domainHint);
     } catch (err: any) {
       setError(err?.message || 'Could not start Google verification.');
       setVerifying(false);
@@ -81,30 +85,53 @@ export const SetPasswordScreen: React.FC = () => {
   };
 
   return (
-    <div style={{ minHeight: '100vh', padding: '40px 16px', display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+    <div
+      style={{
+        minHeight: '100dvh',
+        padding: '40px 16px',
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'center',
+      }}
+    >
       <div style={{ width: '100%', maxWidth: '420px' }}>
         <AppCard style={{ padding: '32px 24px', textAlign: 'center' }}>
           <div
             style={{
-              width: '60px',
-              height: '60px',
-              borderRadius: '50%',
-              background: 'rgba(11, 77, 136, 0.1)',
-              color: 'var(--color-primary)',
+              width: '56px',
+              height: '56px',
+              borderRadius: '14px',
+              background: 'var(--accent-soft)',
+              border: '1px solid var(--border-subtle)',
+              color: 'var(--accent)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               margin: '0 auto 16px',
             }}
           >
-            <ShieldCheck size={32} />
+            <ShieldCheck size={28} strokeWidth={1.6} />
           </div>
 
-          <h2 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--color-text-primary)', margin: '0 0 6px 0' }}>
-            Set Account Password
+          <h2
+            style={{
+              fontSize: '20px',
+              fontWeight: 500,
+              color: 'var(--text-primary)',
+              margin: '0 0 6px 0',
+            }}
+          >
+            Set account password
           </h2>
-          <p style={{ margin: '0 0 20px 0', fontSize: '13px', color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
-            Choose a password to log in directly with your RVCE email address next time.
+          <p
+            style={{
+              margin: '0 0 20px 0',
+              fontSize: '13px',
+              color: 'var(--text-secondary)',
+              lineHeight: 1.5,
+            }}
+          >
+            Choose a password to sign in directly with your {bootstrap.name} email address next time.
           </p>
 
           {!stepUpVerified ? (
@@ -112,16 +139,30 @@ export const SetPasswordScreen: React.FC = () => {
               style={{
                 padding: '12px 14px',
                 borderRadius: '10px',
-                background: 'rgba(11, 77, 136, 0.06)',
-                border: '1px solid rgba(11, 77, 136, 0.25)',
+                background: 'var(--accent-soft)',
+                border: '1px solid var(--border-subtle)',
                 marginBottom: '18px',
                 textAlign: 'left',
               }}
             >
-              <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--color-text-primary)', marginBottom: '4px' }}>
-                Google Step-Up Verification Required
+              <div
+                style={{
+                  fontSize: '12.5px',
+                  fontWeight: 500,
+                  color: 'var(--text-primary)',
+                  marginBottom: '4px',
+                }}
+              >
+                Google verification required
               </div>
-              <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginBottom: '10px', lineHeight: 1.4 }}>
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: 'var(--text-secondary)',
+                  marginBottom: '10px',
+                  lineHeight: 1.4,
+                }}
+              >
                 Re-verify with your institutional Google account within the last 5 minutes before changing your password.
               </div>
               <button
@@ -139,11 +180,11 @@ export const SetPasswordScreen: React.FC = () => {
               style={{
                 padding: '8px 12px',
                 borderRadius: '8px',
-                background: 'rgba(16, 124, 65, 0.08)',
-                border: '1px solid rgba(16, 124, 65, 0.3)',
-                color: '#107C41',
+                background: 'var(--status-confirmed-bg)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--status-confirmed-text)',
                 fontSize: '12px',
-                fontWeight: 700,
+                fontWeight: 500,
                 marginBottom: '16px',
               }}
             >

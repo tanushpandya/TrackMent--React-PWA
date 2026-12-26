@@ -1,4 +1,4 @@
-import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase';
+import { apiClient as defaultApiClient, ApiClient, ApiError } from '../lib/apiClient';
 import { sanitizeSpreadsheetText } from '../utils/spreadsheet';
 import {
   MENTOR_AI_TIMEOUT_MS,
@@ -9,7 +9,6 @@ import {
   isMentorAiEnabled,
   resolveActionCardNextStatus,
   sanitizeOutboundMessages,
-  validateAiEndpointUrl,
 } from '../utils/mentor-ai-security';
 import {
   MentorAiActionCard,
@@ -19,26 +18,9 @@ import {
   MentorAiStructuredTable,
 } from '../types';
 
-export interface MentorAiSupabaseLike {
-  auth: {
-    getSession: () => Promise<{
-      data: { session: { access_token?: string } | null };
-      error?: { message: string } | null;
-    }>;
-  };
-  rpc: (
-    fn: string,
-    args?: Record<string, unknown>
-  ) => PromiseLike<{ data: unknown; error: { message: string; code?: string } | null }>;
-}
-
 export interface MentorAiClientDeps {
-  supabase?: MentorAiSupabaseLike;
-  fetch?: typeof fetch;
-  fetchImpl?: typeof fetch;
+  apiClient?: Pick<ApiClient, 'getJson' | 'postJson'>;
   env?: MentorAiEnvConfig & Record<string, unknown>;
-  supabaseUrl?: string;
-  supabaseAnonKey?: string;
   isOnline?: () => boolean;
   timeoutMs?: number;
   nowMs?: () => number;
@@ -65,7 +47,10 @@ function createServiceError(
 }
 
 function getRuntimeEnv(): MentorAiEnvConfig {
-  const metaEnv = typeof import.meta !== 'undefined' ? (import.meta as { env?: MentorAiEnvConfig }).env : undefined;
+  const metaEnv =
+    typeof import.meta !== 'undefined'
+      ? (import.meta as { env?: MentorAiEnvConfig }).env
+      : undefined;
   return metaEnv ?? {};
 }
 
@@ -170,7 +155,7 @@ function extractStructuredTable(
   return null;
 }
 
-function normalizeActionCard(rawCard: unknown, isOptionB = false): MentorAiActionCard | null {
+function normalizeActionCard(rawCard: unknown): MentorAiActionCard | null {
   if (!rawCard || typeof rawCard !== 'object') return null;
   const c = rawCard as Record<string, unknown>;
   const details =
@@ -213,9 +198,9 @@ function normalizeActionCard(rawCard: unknown, isOptionB = false): MentorAiActio
         : typeof details.expires_at === 'string'
           ? details.expires_at
           : '';
-  const expiresAt = rawExpiresAt || (isOptionB ? new Date(Date.now() + 10 * 60_000).toISOString() : '');
+  const expiresAt = rawExpiresAt || new Date(Date.now() + 10 * 60_000).toISOString();
 
-  if (!taskId || (!isOptionB && !payloadHash) || !capabilityId || !Number.isFinite(teamId) || !expiresAt) {
+  if (!taskId || !capabilityId || !Number.isFinite(teamId) || !expiresAt) {
     return null;
   }
 
@@ -255,7 +240,6 @@ function normalizeActionCard(rawCard: unknown, isOptionB = false): MentorAiActio
       c.parameters && typeof c.parameters === 'object' && !Array.isArray(c.parameters)
         ? (c.parameters as Record<string, unknown>)
         : {},
-    // Always force client action cards from chat into unapproved state until explicit mentor action.
     status: 'PENDING_APPROVAL',
     expiresAt,
     riskLevel,
@@ -268,7 +252,7 @@ function normalizeActionCard(rawCard: unknown, isOptionB = false): MentorAiActio
   };
 }
 
-function normalizeChatResponse(payload: unknown, isOptionB = false): MentorAiChatMessage {
+function normalizeChatResponse(payload: unknown): MentorAiChatMessage {
   const root = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
   const rawMsg =
     root.message && typeof root.message === 'object'
@@ -277,7 +261,8 @@ function normalizeChatResponse(payload: unknown, isOptionB = false): MentorAiCha
 
   const contentCandidate =
     rawMsg.content ?? rawMsg.reply ?? rawMsg.text ?? rawMsg.answer ?? '';
-  const content = typeof contentCandidate === 'string' ? contentCandidate : String(contentCandidate ?? '');
+  const content =
+    typeof contentCandidate === 'string' ? contentCandidate : String(contentCandidate ?? '');
 
   const structuredCandidate = rawMsg.structuredData ?? rawMsg.structured_data ?? null;
   const structuredData =
@@ -292,8 +277,7 @@ function normalizeChatResponse(payload: unknown, isOptionB = false): MentorAiCha
       rawMsg.action_preview ??
       root.actionCard ??
       root.action_card ??
-      root.action_preview,
-    isOptionB
+      root.action_preview
   );
 
   const id =
@@ -332,111 +316,46 @@ function normalizeChatResponse(payload: unknown, isOptionB = false): MentorAiCha
   };
 }
 
-async function safeReadJson(response: Response): Promise<Record<string, unknown>> {
-  try {
-    const parsed = await response.json();
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
-async function fetchWithTimeout(
-  fetchFn: typeof fetch,
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-  externalSignal?: AbortSignal
-): Promise<Response> {
-  const controller = new AbortController();
-  let timedOut = false;
-
-  const onExternalAbort = () => {
-    controller.abort(externalSignal?.reason ?? new Error('Request cancelled'));
-  };
-
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      throw createServiceError('ABORTED', 'Request cancelled by user.', { retryable: true });
+function mapApiErrorToServiceError(err: unknown): MentorAiServiceError {
+  if (err instanceof ApiError) {
+    if (err.isOffline) {
+      return createServiceError('OFFLINE', err.userMessage, { retryable: true, cardStatus: 'FAILED' });
     }
-    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
-  }, timeoutMs);
-
-  try {
-    return await fetchFn(url, {
-      ...init,
-      signal: controller.signal,
+    const classified = classifyAiHttpError(err.statusCode, err.detailText);
+    return createServiceError(classified.code, classified.message, {
+      httpStatus: err.statusCode,
+      retryable: classified.retryable,
+      cardStatus: classified.cardStatus,
     });
-  } catch (err) {
-    if (timedOut) {
-      throw createServiceError(
-        'TIMEOUT',
-        'AI request timed out. Please check your connection and try again.',
-        { retryable: true, cardStatus: 'FAILED' }
-      );
-    }
-    if (externalSignal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
-      throw createServiceError('ABORTED', 'Request cancelled.', {
-        retryable: true,
-        cardStatus: 'FAILED',
-      });
-    }
-    throw createServiceError(
-      'NETWORK_ERROR',
-      err instanceof Error ? err.message : 'Network error communicating with Mentor AI.',
-      { retryable: true, cardStatus: 'FAILED' }
-    );
-  } finally {
-    clearTimeout(timer);
-    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
+  if (err && typeof err === 'object' && 'code' in err && err instanceof Error) {
+    return err as MentorAiServiceError;
+  }
+  return createServiceError(
+    'NETWORK_ERROR',
+    err instanceof Error ? err.message : 'Unable to reach Mentor AI service.',
+    { retryable: true, cardStatus: 'FAILED' }
+  );
 }
 
 export function createMentorAiClient(deps: MentorAiClientDeps = {}) {
   const getEnv = (): MentorAiEnvConfig => deps.env ?? getRuntimeEnv();
-  const getSupabase = (): MentorAiSupabaseLike => deps.supabase ?? supabase;
-  const getFetch = (): typeof fetch => deps.fetch ?? deps.fetchImpl ?? globalThis.fetch;
+  const getClient = (): Pick<ApiClient, 'getJson' | 'postJson'> =>
+    deps.apiClient ?? defaultApiClient;
   const checkOnline = (): boolean =>
     deps.isOnline ? deps.isOnline() : typeof navigator !== 'undefined' ? navigator.onLine : true;
   const getTimeoutMs = (): number => deps.timeoutMs ?? MENTOR_AI_TIMEOUT_MS;
   const getNowMs = (): number => (deps.nowMs ? deps.nowMs() : Date.now());
-  const getSupabaseUrl = (): string => {
-    const envUrl = typeof deps.env?.VITE_SUPABASE_URL === 'string' ? deps.env.VITE_SUPABASE_URL : '';
-    return (deps.supabaseUrl || envUrl || SUPABASE_URL).replace(/\/+$/, '');
-  };
-  const getSupabaseAnonKey = (): string => {
-    const envKey =
-      typeof deps.env?.VITE_SUPABASE_ANON_KEY === 'string' ? deps.env.VITE_SUPABASE_ANON_KEY : '';
-    return deps.supabaseAnonKey || envKey || SUPABASE_ANON_KEY;
-  };
-
-  async function requireSessionJwt(): Promise<string> {
-    const { data, error } = await getSupabase().auth.getSession();
-    const token = data?.session?.access_token;
-    if (error || !token) {
-      throw createServiceError(
-        'UNAUTHORIZED',
-        'Active faculty session not found. Please sign in again.',
-        { httpStatus: 401, retryable: false, cardStatus: 'FAILED' }
-      );
-    }
-    return token;
-  }
 
   return {
     async sendChat(params: {
       messages: unknown;
       activeTeamId?: number | null;
+      conversationId?: string;
       role?: string | null;
       signal?: AbortSignal;
     }): Promise<MentorAiSendResult> {
-      const env = getEnv();
-      assertMentorAiAccess({ env, role: params.role });
+      assertMentorAiAccess({ env: getEnv(), role: params.role });
 
       if (!checkOnline()) {
         throw createServiceError('OFFLINE', 'You are offline. Reconnect to chat with Mentor AI.', {
@@ -451,104 +370,100 @@ export function createMentorAiClient(deps: MentorAiClientDeps = {}) {
         });
       }
 
-      const accessToken = await requireSessionJwt();
-
-      const rawBaseUrl = typeof env.VITE_AI_BASE_URL === 'string' ? env.VITE_AI_BASE_URL.trim() : '';
-      const isDev = Boolean(env.DEV && !env.PROD);
-      const validatedBaseUrl = validateAiEndpointUrl(rawBaseUrl, { isDev });
-      if (rawBaseUrl && !validatedBaseUrl) {
-        throw createServiceError(
-          'INVALID_AI_ENDPOINT',
-          'Configured AI backend URL is invalid or does not meet HTTPS security requirements.',
-          { retryable: false }
-        );
-      }
-
-      const isOptionB = Boolean(validatedBaseUrl);
-      const endpoint = isOptionB
-        ? `${validatedBaseUrl}/api/chat`
-        : `${getSupabaseUrl()}/functions/v1/mentor-ai-chat`;
-
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-      };
-      if (!isOptionB) {
-        headers.apikey = getSupabaseAnonKey();
-      }
-
       const requestBody: Record<string, unknown> = {
         messages: sanitizedMessages,
       };
       if (typeof params.activeTeamId === 'number' && Number.isFinite(params.activeTeamId)) {
         requestBody.active_team_id = params.activeTeamId;
       }
-
-      const response = await fetchWithTimeout(
-        getFetch(),
-        endpoint,
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(requestBody),
-        },
-        getTimeoutMs(),
-        params.signal
-      );
-
-      const body = await safeReadJson(response);
-      if (!response.ok) {
-        const serverMsg =
-          typeof body.error === 'string'
-            ? body.error
-            : typeof body.message === 'string'
-              ? body.message
-              : typeof body.detail === 'string'
-                ? body.detail
-                : undefined;
-        const classified = classifyAiHttpError(response.status, serverMsg);
-        throw createServiceError(classified.code, classified.message, {
-          httpStatus: response.status,
-          retryable: classified.retryable,
-          cardStatus: classified.cardStatus,
-        });
-      }
-
-      return {
-        message: normalizeChatResponse(body, isOptionB),
-      };
-    },
-
-    async checkHealth(): Promise<{ online: boolean; mode: 'express' | 'edge'; label: string }> {
-      const env = getEnv();
-      const rawBaseUrl = typeof env.VITE_AI_BASE_URL === 'string' ? env.VITE_AI_BASE_URL.trim() : '';
-      const isDev = Boolean(env.DEV && !env.PROD);
-      const validatedBaseUrl = validateAiEndpointUrl(rawBaseUrl, { isDev });
-
-      if (!validatedBaseUrl) {
-        return { online: true, mode: 'edge', label: 'Edge Function Mode' };
+      if (params.conversationId) {
+        requestBody.conversation_id = params.conversationId;
       }
 
       try {
-        const res = await fetchWithTimeout(
-          getFetch(),
-          `${validatedBaseUrl}/health`,
-          { method: 'GET' },
-          3000
+        const body = await getClient().postJson<Record<string, unknown>>(
+          '/api/v1/ai/chat',
+          requestBody,
+          { timeoutMs: getTimeoutMs(), signal: params.signal }
         );
-        if (res.ok) {
-          const data = await safeReadJson(res);
-          const ok = data.status === 'ok' || res.status === 200;
-          return {
-            online: ok,
-            mode: 'express',
-            label: ok ? 'Mentor AI Express Online' : 'Mentor AI Degraded',
-          };
-        }
-      } catch {
-        // Offline or unreachable
+        return { message: normalizeChatResponse(body) };
+      } catch (err) {
+        throw mapApiErrorToServiceError(err);
       }
-      return { online: false, mode: 'express', label: 'Express Backend Offline' };
+    },
+
+    async checkHealth(): Promise<{ online: boolean; mode: 'express' | 'edge'; label: string }> {
+      try {
+        const data = await getClient().getJson<Record<string, unknown>>('/health', {
+          skipAuth: true,
+          skipTenantHeader: true,
+          timeoutMs: 3500,
+        });
+        const ok = data?.status === 'ok' || data?.status === 'healthy';
+        return {
+          online: ok,
+          mode: 'express',
+          label: ok ? 'TrackMent FastAPI Online' : 'TrackMent API Degraded',
+        };
+      } catch {
+        return { online: false, mode: 'express', label: 'TrackMent API Offline' };
+      }
+    },
+
+    async listTasks(params?: {
+      status?: string;
+      teamId?: number;
+      role?: string | null;
+    }): Promise<Record<string, unknown>[]> {
+      assertMentorAiAccess({ env: getEnv(), role: params?.role });
+      const res = await getClient().getJson<{ tasks?: Record<string, unknown>[] }>(
+        '/api/v1/ai/tasks',
+        {
+          queryParameters: {
+            status: params?.status,
+            team_id: params?.teamId,
+          },
+          timeoutMs: getTimeoutMs(),
+        }
+      );
+      return Array.isArray(res?.tasks) ? res.tasks : [];
+    },
+
+    async getTask(params: {
+      taskId: string;
+      role?: string | null;
+    }): Promise<Record<string, unknown> | null> {
+      assertMentorAiAccess({ env: getEnv(), role: params.role });
+      const res = await getClient().getJson<{ task?: Record<string, unknown> }>(
+        `/api/v1/ai/tasks/${encodeURIComponent(params.taskId)}`,
+        { timeoutMs: getTimeoutMs() }
+      );
+      return res?.task ?? null;
+    },
+
+    async queryData(params: {
+      capabilityId: string;
+      teamId?: number;
+      studentId?: string;
+      args?: Record<string, unknown>;
+      role?: string | null;
+      signal?: AbortSignal;
+    }): Promise<Record<string, unknown>> {
+      assertMentorAiAccess({ env: getEnv(), role: params.role });
+      try {
+        return await getClient().postJson<Record<string, unknown>>(
+          '/api/v1/ai/data/query',
+          {
+            capability_id: params.capabilityId,
+            ...(params.teamId ? { team_id: params.teamId } : {}),
+            ...(params.studentId ? { student_id: params.studentId } : {}),
+            args: params.args || {},
+          },
+          { timeoutMs: getTimeoutMs(), signal: params.signal }
+        );
+      } catch (err) {
+        throw mapApiErrorToServiceError(err);
+      }
     },
 
     async confirmAndExecuteAction(params: {
@@ -556,8 +471,7 @@ export function createMentorAiClient(deps: MentorAiClientDeps = {}) {
       role?: string | null;
       signal?: AbortSignal;
     }): Promise<MentorAiExecuteResult> {
-      const env = getEnv();
-      assertMentorAiAccess({ env, role: params.role });
+      assertMentorAiAccess({ env: getEnv(), role: params.role });
 
       const { card } = params;
 
@@ -568,8 +482,6 @@ export function createMentorAiClient(deps: MentorAiClientDeps = {}) {
           { retryable: true, cardStatus: 'FAILED' }
         );
       }
-
-      const accessToken = await requireSessionJwt();
 
       if (isActionCardExpired(card.expiresAt, getNowMs())) {
         return {
@@ -582,208 +494,62 @@ export function createMentorAiClient(deps: MentorAiClientDeps = {}) {
         };
       }
 
-      const rawBaseUrl = typeof env.VITE_AI_BASE_URL === 'string' ? env.VITE_AI_BASE_URL.trim() : '';
-      const isDev = Boolean(env.DEV && !env.PROD);
-      const validatedBaseUrl = validateAiEndpointUrl(rawBaseUrl, { isDev });
-      if (rawBaseUrl && !validatedBaseUrl) {
-        throw createServiceError(
-          'INVALID_AI_ENDPOINT',
-          'Configured AI backend URL is invalid or does not meet HTTPS security requirements.',
-          { retryable: false, cardStatus: 'FAILED' }
+      try {
+        await getClient().postJson(
+          `/api/v1/ai/tasks/${encodeURIComponent(card.taskId)}/approve`,
+          {},
+          { timeoutMs: getTimeoutMs(), signal: params.signal }
         );
-      }
 
-      if (validatedBaseUrl) {
-        try {
-          const approveRes = await fetchWithTimeout(
-            getFetch(),
-            `${validatedBaseUrl}/api/tasks/${encodeURIComponent(card.taskId)}/approve`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${accessToken}`,
-              },
-              body: JSON.stringify({}),
-            },
-            getTimeoutMs(),
-            params.signal
-          );
-          if (!approveRes.ok) {
-            const errBody = await safeReadJson(approveRes);
-            const classified = classifyAiHttpError(
-              approveRes.status,
-              typeof errBody.error === 'string' ? errBody.error : undefined
-            );
-            return {
-              success: false,
-              status: classified.cardStatus || 'FAILED',
-              taskId: card.taskId,
-              capabilityId: card.capabilityId,
-              teamId: card.teamId,
-              error: classified.message,
-            };
-          }
+        const body = await getClient().postJson<Record<string, unknown>>(
+          `/api/v1/ai/tasks/${encodeURIComponent(card.taskId)}/execute`,
+          {},
+          { timeoutMs: getTimeoutMs(), signal: params.signal }
+        );
 
-          const execRes = await fetchWithTimeout(
-            getFetch(),
-            `${validatedBaseUrl}/api/tasks/${encodeURIComponent(card.taskId)}/execute`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${accessToken}`,
-              },
-              body: JSON.stringify({}),
-            },
-            getTimeoutMs(),
-            params.signal
-          );
-          const body = await safeReadJson(execRes);
-          const rawStatus = typeof body.status === 'string' ? body.status.toUpperCase() : undefined;
-          const ok = execRes.ok && (rawStatus === 'COMPLETED' || rawStatus === 'SUCCESS');
-          if (!ok) {
-            const classified = classifyAiHttpError(
-              execRes.status,
-              typeof body.error === 'string' ? body.error : undefined
-            );
-            return {
-              success: false,
-              status: classified.cardStatus || 'FAILED',
-              taskId: card.taskId,
-              capabilityId: card.capabilityId,
-              teamId: card.teamId,
-              error: classified.message,
-            };
-          }
-          return {
-            success: true,
-            status: 'COMPLETED',
-            taskId: card.taskId,
-            capabilityId: card.capabilityId,
-            teamId: card.teamId,
-            executedAt: new Date().toISOString(),
-            result: body,
-          };
-        } catch (err) {
-          const serviceErr = err as MentorAiServiceError;
-          if (serviceErr?.code === 'TIMEOUT') throw serviceErr;
+        const rawStatus =
+          typeof body?.status === 'string' ? body.status.toUpperCase() : 'COMPLETED';
+        const nextStatus = resolveActionCardNextStatus(card.status, {
+          ok: rawStatus === 'COMPLETED' || rawStatus === 'SUCCESS',
+          httpStatus: 200,
+          responseStatus: rawStatus,
+        });
+
+        if (nextStatus !== 'COMPLETED') {
           return {
             success: false,
-            status: 'FAILED',
+            status: nextStatus,
             taskId: card.taskId,
             capabilityId: card.capabilityId,
             teamId: card.teamId,
-            error: serviceErr?.message || 'Failed to execute task on Mentor AI backend.',
+            error:
+              typeof body?.error === 'string'
+                ? body.error
+                : 'Action execution did not complete successfully.',
           };
         }
-      }
 
-      const { error: rpcError } = await getSupabase().rpc('approve_or_reject_ai_task', {
-        p_task_id: card.taskId,
-        p_decision: 'APPROVED',
-      });
-
-      if (rpcError) {
-        const msg = rpcError.message || 'Failed to record mentor approval.';
-        const expired = /expired|410/i.test(msg);
         return {
-          success: false,
-          status: expired ? 'EXPIRED' : 'FAILED',
+          success: true,
+          status: 'COMPLETED',
           taskId: card.taskId,
           capabilityId: card.capabilityId,
           teamId: card.teamId,
-          error: msg,
+          executedAt: new Date().toISOString(),
+          result: body,
         };
-      }
-
-      const endpoint = `${getSupabaseUrl()}/functions/v1/execute-approved-task`;
-
-      let response: Response;
-      try {
-        response = await fetchWithTimeout(
-          getFetch(),
-          endpoint,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${accessToken}`,
-              apikey: getSupabaseAnonKey(),
-            },
-            body: JSON.stringify({
-              taskId: card.taskId,
-              payloadHash: card.payloadHash,
-            }),
-          },
-          getTimeoutMs(),
-          params.signal
-        );
       } catch (err) {
-        const serviceErr = err as MentorAiServiceError;
-        if (serviceErr?.code === 'TIMEOUT') {
-          throw serviceErr;
-        }
+        const mapped = mapApiErrorToServiceError(err);
+        if (mapped.code === 'TIMEOUT') throw mapped;
         return {
           success: false,
-          status: 'FAILED',
+          status: mapped.cardStatus || 'FAILED',
           taskId: card.taskId,
           capabilityId: card.capabilityId,
           teamId: card.teamId,
-          error: serviceErr?.message || 'Network failure while executing approved action.',
+          error: mapped.message,
         };
       }
-
-      const body = await safeReadJson(response);
-      const rawStatus = typeof body.status === 'string' ? body.status.toUpperCase() : undefined;
-      const serverMsg =
-        typeof body.error === 'string'
-          ? body.error
-          : typeof body.message === 'string'
-            ? body.message
-            : typeof body.detail === 'string'
-              ? body.detail
-              : undefined;
-
-      const verifiedOk =
-        response.ok &&
-        body.success === true &&
-        (rawStatus === 'COMPLETED' || rawStatus === 'SUCCESS');
-
-      const nextStatus = resolveActionCardNextStatus(card.status, {
-        ok: verifiedOk,
-        httpStatus: response.status,
-        responseStatus: rawStatus,
-      });
-
-      if (nextStatus !== 'COMPLETED') {
-        const classified = response.ok
-          ? { message: serverMsg || 'Action execution did not complete successfully.' }
-          : classifyAiHttpError(response.status, serverMsg);
-        return {
-          success: false,
-          status: nextStatus,
-          taskId: card.taskId,
-          capabilityId: card.capabilityId,
-          teamId: card.teamId,
-          error: classified.message,
-        };
-      }
-
-      return {
-        success: true,
-        status: 'COMPLETED',
-        taskId: card.taskId,
-        capabilityId:
-          typeof body.capabilityId === 'string' ? body.capabilityId : card.capabilityId,
-        teamId: typeof body.teamId === 'number' ? body.teamId : card.teamId,
-        executedAt:
-          typeof body.executedAt === 'string' ? body.executedAt : new Date().toISOString(),
-        result:
-          body.result && typeof body.result === 'object' && !Array.isArray(body.result)
-            ? (body.result as Record<string, unknown>)
-            : undefined,
-      };
     },
 
     async rejectAction(params: {
@@ -791,8 +557,7 @@ export function createMentorAiClient(deps: MentorAiClientDeps = {}) {
       reason?: string | null;
       role?: string | null;
     }): Promise<MentorAiExecuteResult> {
-      const env = getEnv();
-      assertMentorAiAccess({ env, role: params.role });
+      assertMentorAiAccess({ env: getEnv(), role: params.role });
 
       if (!checkOnline()) {
         throw createServiceError('OFFLINE', 'You are offline. Reconnect to reject this action.', {
@@ -800,52 +565,20 @@ export function createMentorAiClient(deps: MentorAiClientDeps = {}) {
         });
       }
 
-      const accessToken = await requireSessionJwt();
-
-      const rawBaseUrl = typeof env.VITE_AI_BASE_URL === 'string' ? env.VITE_AI_BASE_URL.trim() : '';
-      const isDev = Boolean(env.DEV && !env.PROD);
-      const validatedBaseUrl = validateAiEndpointUrl(rawBaseUrl, { isDev });
-      if (validatedBaseUrl) {
-        const res = await fetchWithTimeout(
-          getFetch(),
-          `${validatedBaseUrl}/api/tasks/${encodeURIComponent(params.taskId)}/reject`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${accessToken}`,
-            },
-            body: JSON.stringify(params.reason ? { reason: params.reason } : {}),
-          },
-          getTimeoutMs()
+      try {
+        await getClient().postJson(
+          `/api/v1/ai/tasks/${encodeURIComponent(params.taskId)}/reject`,
+          params.reason ? { reason: params.reason } : {},
+          { timeoutMs: getTimeoutMs() }
         );
-        if (!res.ok) {
-          throw createServiceError('HTTP_ERROR', 'Failed to reject AI task.', { retryable: true });
-        }
         return {
           success: true,
           status: 'REJECTED',
           taskId: params.taskId,
         };
+      } catch (err) {
+        throw mapApiErrorToServiceError(err);
       }
-
-      const { error } = await getSupabase().rpc('approve_or_reject_ai_task', {
-        p_task_id: params.taskId,
-        p_decision: 'REJECTED',
-        p_reason: params.reason ?? null,
-      });
-
-      if (error) {
-        throw createServiceError('RPC_ERROR', error.message || 'Failed to reject AI task.', {
-          retryable: true,
-        });
-      }
-
-      return {
-        success: true,
-        status: 'REJECTED',
-        taskId: params.taskId,
-      };
     },
   };
 }
@@ -862,6 +595,7 @@ export class MentorAiService {
   static sendChat(params: {
     messages: unknown;
     activeTeamId?: number | null;
+    conversationId?: string;
     role?: string | null;
     signal?: AbortSignal;
   }): Promise<MentorAiSendResult> {
@@ -886,5 +620,31 @@ export class MentorAiService {
 
   static checkHealth(): Promise<{ online: boolean; mode: 'express' | 'edge'; label: string }> {
     return this.getDefaultClient().checkHealth();
+  }
+
+  static listTasks(params?: {
+    status?: string;
+    teamId?: number;
+    role?: string | null;
+  }): Promise<Record<string, unknown>[]> {
+    return this.getDefaultClient().listTasks(params);
+  }
+
+  static getTask(params: {
+    taskId: string;
+    role?: string | null;
+  }): Promise<Record<string, unknown> | null> {
+    return this.getDefaultClient().getTask(params);
+  }
+
+  static queryData(params: {
+    capabilityId: string;
+    teamId?: number;
+    studentId?: string;
+    args?: Record<string, unknown>;
+    role?: string | null;
+    signal?: AbortSignal;
+  }): Promise<Record<string, unknown>> {
+    return this.getDefaultClient().queryData(params);
   }
 }

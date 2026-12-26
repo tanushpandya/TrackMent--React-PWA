@@ -1,171 +1,111 @@
-# TrackMent — Academic Project Governance & Mentorship Platform (React PWA)
+# TrackMent — React PWA
 
-A production-ready Progressive Web Application (PWA) built with **React 18**, **TypeScript**, **Vite**, and **Supabase**, migrated with 1:1 functional and visual parity from the original Flutter application for RV College of Engineering (RVCE).
+Multi-tenant **Academic Project Governance & Mentorship Platform** built with React, TypeScript, Vite, and Tailwind CSS. This Progressive Web App is the **Phase 5 production-ready web client** for TrackMent, connected to the FastAPI backend (`/api/v1/*`) with auth-only Supabase PKCE.
 
----
-
-## 🚀 Key Features & Role Personas
-
-TrackMent unifies three distinct academic personas within a single Progressive Web App:
-
-1. **Student / Team Member (`/student/*`)**
-   - Sprint progress overview, deliverable submissions with verifiable proof file attachments (PDFs, images) & repository links.
-   - Democratic leadership election voting ballots.
-   - Mentor consultation requests, agenda coordination, and internal team availability voting.
-   - Read-only meeting ledger & attendance history.
-   - Team exit & leadership transfer workflows.
-
-2. **Team Lead (`/lead/*`)**
-   - Milestone progress slider & status updates.
-   - Contribution review queue (Approve, Request Changes, Reject with remarks).
-   - Incoming student join requests evaluation.
-   - Faculty mentor directory discovery and mentorship proposals.
-   - Student recruitment via USN/Branch directory search.
-
-3. **Faculty Mentor (`/mentor/*`)**
-   - Assigned project teams portfolio and milestone health monitoring.
-   - Dual-column meeting triage (Confirm, Reschedule, Reject appointments).
-   - Daily 8:00 AM – 6:00 PM Consultation Queue Monitor with red flag detection.
-   - Meeting Attendance Ledger logger with absence tracking.
-   - Milestone Marks Management: Phase 1, Phase 2, and Phase 3 cohort & individual evaluations.
-   - Official **Download as Excel (.xlsx)** and CSV marks extraction across all assigned teams.
-   - Faculty Broadcast Notice announcements dispatched across assigned teams.
+> **Branch:** `EARTH_616` — includes the full Phase 5 FastAPI cutover (Gate B8), security hardening, dual-layout responsive UX, and the **Monolith Graphite & Steel Cobalt** Light/Dark color & shadow system.
 
 ---
 
-## 🛠️ Technology Stack
+## Roles & Features
 
-- **Frontend**: React 18, TypeScript 5, Vite 6
-- **Routing**: React Router 6 (Full SPA deep linking, route guards, role restrictions)
-- **State Management & Auth**: Context API (`AuthContext`, `TeamContext`, `ToastContext`), Supabase Auth (Google OAuth + Password)
-- **PWA**: `vite-plugin-pwa`, Workbox runtime caching, offline app shell routing, Web App Manifest
-- **Spreadsheet Engine**: SheetJS (`xlsx`) for Excel reports
-- **Backend / Database**: Supabase (PostgreSQL 16, RLS, Storage `project-proofs`, Realtime WebSockets)
+| Role | What They Can Do |
+| --- | --- |
+| **Student** | Submit weekly deliverables with HTTPS proof links & file attachments, track milestone progress, book mentor consultations, view attendance ledger entries, and inspect published rubric marks. |
+| **Team Lead** | Review and verify teammate submissions, manage team formation invitations & join requests, update progress/objectives, and upload primary/supplementary phase PDF reports. |
+| **Faculty Mentor** | Manage assigned teams in **Cards / Listing / Gantt** views, inspect team rosters & in-memory signed PDFs, grade configurable rubrics, broadcast notices, toggle marks visibility, and export marks/submissions. Optional AI CommandBot is gated by feature flag and `MENTOR` role. |
+| **Admin** | Dedicated console (240px desktop sidebar + 5-tab mobile bar) for drag-and-drop mentor assignment, cohort policies, rubrics, bulk import/export, idea clustering, reminders, and audit logs. |
 
 ---
 
-## 📦 Installation & Local Development
+## Architecture (Gate B8 — Auth-Only Supabase)
 
-### 1. Prerequisites
-- Node.js 18+ (Node.js 20+ recommended)
-- npm 9+
+- **FastAPI Client ([src/lib/apiClient.ts](src/lib/apiClient.ts)):** All application data, uploads, sync, and admin operations go through `/api/v1/*` with:
+  - `Authorization: Bearer <jwt>`
+  - `X-Institution-Id` tenant header
+  - Fresh UUIDv4 `Idempotency-Key` on mutations
+  - Single-flight serialized `401` token refresh & retry
+  - Immediate sign-out (with unsaved form draft preservation) on `401 Session revoked`
+  - Standardized `403` / `409` / `422` / `429` (`Retry-After`) error handling
+- **Supabase ([src/services/supabase.ts](src/services/supabase.ts)):** Restricted strictly to GoTrue Auth (Google OAuth PKCE, session persistence, JWT refresh, password update). Zero direct `.from(`, `.rpc(`, `.storage`, `.functions`, or `.channel(` calls exist in non-test `src/`.
+- **Realtime Sync & Web Push:** Uses visibility-aware polling + `BroadcastChannel` ([src/services/realtimeSync.ts](src/services/realtimeSync.ts), [src/hooks/useTeamSync.ts](src/hooks/useTeamSync.ts)) and Web Push service worker ([public/push-sw.js](public/push-sw.js)).
+- **Dual-Layout UI:** Adapts cleanly between mobile bottom-tab / sheet patterns (`< 768px`) and desktop sticky-sidebar / bento / split-drawer dashboards (`>= 768px`), plus a `Ctrl+K` quick-jump command palette ([src/components/layout/CommandPalette.tsx](src/components/layout/CommandPalette.tsx)).
 
-### 2. Install Dependencies
+---
+
+## Design System — Monolith Graphite & Steel Cobalt
+
+Defined in [src/styles/tokens.css](src/styles/tokens.css) and [src/styles/global.css](src/styles/global.css):
+- **Typography:** Locally bundled `IBM Plex Sans` (UI) and `JetBrains Mono` (codes, IDs, tabular metrics).
+- **Light Mode:** Cool graphite-white canvas (`#F6F6F8`), elevated white cards (`#FFFFFF`), inset panels (`#F1F2F5`), steel cobalt accent (`#1D4ED8`, `#FFFFFF` ink), and directional drop shadows.
+- **Dark Mode:** Deep graphite canvas (`#111216`), lifted cards (`#1B1C22`) with `165deg` diagonal sheen, recessed inputs (`#14151A`), bright steel-cobalt accent (`#729CF5`, `#0D1322` dark ink), top-left key-light inset highlights, and contact occlusion shadows.
+- **Theme Switching:** Manual Light / Dark / System toggle persisted in `localStorage` with zero flash on reload.
+
+---
+
+## Security Highlights
+
+- **Cloudflare Turnstile** integration on password login (`POST /api/v1/auth/login`).
+- **Formula-Injection Protection (CWE-1236):** `sanitizeSpreadsheetCell()` and `sanitizeCsvCell()` neutralize leading whitespace + formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`) across all CSV/XLSX exports.
+- **Strict HTTPS External Links:** `sanitizeExternalUrl()` rejects `http://`, `javascript:`, `data:`, and `vbscript:` URIs. PDF previews validate URIs via `isTrustedPdfFetchUri()` and render in-memory via Blobs.
+- **CSP & Headers ([vercel.json](vercel.json)):** Configured for `https://api.trackment.app` and `https://challenges.cloudflare.com`, `/.well-known/*` SPA rewrite exclusion, `/push-sw.js` cache control, and `upgrade-insecure-requests`.
+- **CSPRNG Team Codes:** Uses Web Crypto (`generateSecureTeamCode()` in [src/utils/auth-security.ts](src/utils/auth-security.ts)).
+
+---
+
+## Getting Started
+
+### Prerequisites
+- Node.js `>= 18`
+- npm `>= 9`
+- Running TrackMent FastAPI backend (or access to `https://api.trackment.app`)
+
+### Setup
 ```bash
-npm install
+npm ci
+cp .env.example .env.local
 ```
 
-### 3. Configure Environment Variables
-Copy `.env.example` to `.env`:
-```bash
-cp .env.example .env
-```
-Ensure your environment variables are configured:
+Configure the required variables in `.env.local`:
 ```env
-VITE_SUPABASE_URL=https://your-project-id.supabase.co
-VITE_SUPABASE_ANON_KEY=your-supabase-anon-key
-VITE_APP_URL=http://localhost:5173
+VITE_SUPABASE_URL=https://<your-project>.supabase.co
+VITE_SUPABASE_ANON_KEY=<your-anon-key>
+VITE_API_BASE_URL=http://localhost:8000
+VITE_TURNSTILE_SITE_KEY=<optional-cloudflare-turnstile-site-key>
+VITE_ENABLE_MENTOR_AI=true
+VITE_WEB_PUSH_PUBLIC_KEY=<optional-vapid-public-key>
 ```
 
-### 4. Run Development Server
+### Development & Verification Scripts
 ```bash
-npm run dev
-```
-Open `http://localhost:5173` in your browser.
-
----
-
-## 🏗️ Production Build & Verification
-
-Run the full verification pipeline (TypeScript type checks + Vite production bundling + PWA Service Worker generation):
-
-```bash
-# Type check only
-npm run typecheck
-
-# Full production build
-npm run build
-
-# Preview production build locally
-npm run preview
+npm run dev          # Start Vite dev server
+npm run typecheck    # Run TypeScript check (tsc --noEmit)
+npm run lint         # Run ESLint across the repo
+npm run build        # Typecheck + production Vite PWA build
+npm test             # Run unit, Gantt QA, perf, security, audit, and Mentor AI suites
 ```
 
-The output directory `dist/` contains all optimized production bundles, `manifest.webmanifest`, `sw.js`, and precached assets.
-
 ---
 
-## 🚢 Vercel Deployment Guide
+## Folder Structure
 
-### Option A: Deploy via GitHub (Recommended)
-
-1. **Push to GitHub**:
-   ```bash
-   git init
-   git add .
-   git commit -m "feat: complete TrackMent React PWA"
-   git remote add origin https://github.com/YOUR_USERNAME/trackment-pwa.git
-   git push -u origin main
-   ```
-
-2. **Import to Vercel**:
-   - Go to [vercel.com](https://vercel.com) and click **"Add New Project"**.
-   - Select your `trackment-pwa` GitHub repository.
-
-3. **Configure Build Settings in Vercel**:
-   - **Framework Preset**: Vite
-   - **Root Directory**: `./` (or the folder where `package.json` resides)
-   - **Build Command**: `npm run build`
-   - **Output Directory**: `dist`
-   - **Install Command**: `npm install`
-
-4. **Add Environment Variables in Vercel**:
-   In the Vercel dashboard project settings under **Environment Variables**, add:
-   - `VITE_SUPABASE_URL` = your Supabase project URL
-   - `VITE_SUPABASE_ANON_KEY` = your Supabase anonymous/public publishable key
-
-5. **Deploy**:
-   - Click **Deploy**. Vercel will build the project and output a live HTTPS URL (e.g. `https://trackment-pwa.vercel.app`).
-   - SPA routing is pre-configured via [`vercel.json`](./vercel.json).
-
----
-
-## ⚡ Supabase Production Dashboard Configuration
-
-Once your production frontend is deployed (e.g. `https://trackment-pwa.vercel.app`), update your Supabase settings to allow authentication:
-
-1. **Authentication → URL Configuration**:
-   - **Site URL**: `https://trackment-pwa.vercel.app`
-   - **Redirect URLs**:
-     - `http://localhost:5173`
-     - `http://localhost:5173/*`
-     - `https://trackment-pwa.vercel.app`
-     - `https://trackment-pwa.vercel.app/*`
-
-2. **Google OAuth Configuration**:
-   - In Google Cloud Console → APIs & Services → Credentials → OAuth 2.0 Client:
-     - **Authorized JavaScript origins**:
-       - `http://localhost:5173`
-       - `https://trackment-pwa.vercel.app`
-       - `https://cqpjehsbpjeqomwlshob.supabase.co`
-     - **Authorized redirect URIs**:
-       - `https://cqpjehsbpjeqomwlshob.supabase.co/auth/v1/callback`
-
----
-
-## 🧪 Testing Accounts & Academic Personas
-
-The system supports role-based authentication across three core academic personas:
-
-> **Security Note:** Default passwords must be configured securely in your local environment or Supabase Auth console. Never commit production passwords or shared credentials to version control. For development, set individual passwords per account via `/profile/password` or authenticate with your authorized institutional Google account (`@rvce.edu.in`).
-
-- **Faculty Mentors**:
-  - `alan.turing@rvce.edu.in` (Prof. Alan Turing — CSE)
-  - `ada.lovelace@rvce.edu.in` (Prof. Ada Lovelace — AIML)
-  - `albert.einstein@rvce.edu.in` (Dr. Albert Einstein — ISE)
-  - `nikola.tesla@rvce.edu.in` (Prof. Nikola Tesla — EEE)
-  - `cv.raman@rvce.edu.in` (Dr. C. V. Raman — ECE)
-- **Students & Team Leads**:
-  - `student1@rvce.edu.in` to `student10@rvce.edu.in` (CSE, USN: `1RV25CS001` - `010`)
-  - `student11@rvce.edu.in` to `student20@rvce.edu.in` (AIML, USN: `1RV25CI001` - `010`)
-  - `student21@rvce.edu.in` to `student30@rvce.edu.in` (ISE, USN: `1RV25IS001` - `010`)
-  - `student31@rvce.edu.in` to `student40@rvce.edu.in` (ECE, USN: `1RV25EC001` - `010`)
+```text
+public/
+  push-sw.js                 # Web Push service worker
+src/
+  app/                       # App root and React Router routes
+  components/
+    auth/                    # Turnstile widget
+    common/                  # MotionPrimitives, StateViews, ResponsiveSheet, ThemeToggle, PDF viewer
+    layout/                  # AppShell, Sidebar, Topbar, MobileTabs, CommandPalette, ProtectedRoute
+    mentor/                  # Inspection sheet, structured AI cards, Gantt helpers
+  config/                    # Env config & shared constants
+  context/                   # AuthContext, BootstrapContext, TeamContext, ToastContext
+  features/                  # Role screens (auth, home, student, lead, mentor, admin, team-formation)
+  hooks/                     # useBreakpoint, useTeamSync, useEvaluationConfigs
+  lib/                       # FastAPI ApiClient
+  services/                  # Auth-only Supabase + FastAPI service modules
+  styles/                    # tokens.css & global.css (Monolith Graphite & Steel Cobalt)
+  tests/                     # Vitest unit tests + security, QA, Gantt, and perf suites
+  types/                     # Shared TypeScript models & institution bootstrap types
+  utils/                     # Spreadsheet sanitization, URL validation, error sanitizer, drafts
+```

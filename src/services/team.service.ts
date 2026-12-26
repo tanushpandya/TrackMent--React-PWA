@@ -1,142 +1,192 @@
-import { supabase, PROOFS_BUCKET, REPORTS_BUCKET } from './supabase';
+import { apiClient, ApiError } from '../lib/apiClient';
+import { REPORTS_BUCKET } from '../config/constants';
 import { fastCache } from '../utils/cache';
-import { StorageService } from './storage.service';
 import { generateSecureTeamCode } from '../utils/auth-security';
+import { AuthService, mapProfileRowToModel } from './auth.service';
+import { StorageService, UploadPhase } from './storage.service';
+import { TeamSyncBroadcaster } from './teamSyncBroadcaster';
 import {
-  TeamModel,
-  ProfileModel,
-  TeamDirectoryEntry,
-  TeamDeparture,
-  TeamInvitationModel,
   JoinRequestModel,
   LeadTransferRequestModel,
   MentorRequestModel,
+  ProfileModel,
   ProgressHistoryEntry,
+  TeamDeparture,
+  TeamDirectoryEntry,
   TeamEvaluation,
+  TeamInvitationModel,
+  TeamModel,
   TeamReportModel,
+  TeamReportSlot,
 } from '../types';
 
+interface SyncRecordItem {
+  entity_type: string;
+  entity_id: string;
+  sync_seq: number;
+  version: number;
+  deleted_at: string | null;
+  data: Record<string, unknown>;
+}
+
+interface SyncSnapshot {
+  recordsByType: Map<string, Record<string, unknown>[]>;
+  profilesById: Map<string, Record<string, unknown>>;
+  teamsById: Map<number, Record<string, unknown>>;
+  marksVisibleByTeam: Map<number, boolean>;
+}
+
+const teamIdByInvitationCache = new Map<number, number>();
+const teamIdByJoinRequestCache = new Map<number, number>();
+const teamIdByLeadTransferCache = new Map<number, number>();
+const teamIdByMentorRequestCache = new Map<number, number>();
+const marksVisibilityCache = new Map<number, boolean>();
+
+function invalidateTeamCaches(teamId?: number): void {
+  fastCache.invalidate('sync_snapshot');
+  if (teamId) {
+    fastCache.invalidate(`team_${teamId}`);
+    fastCache.invalidate(`eval_${teamId}`);
+  } else {
+    fastCache.invalidate('team_');
+    fastCache.invalidate('eval_');
+  }
+  fastCache.invalidate('my_team_');
+  fastCache.invalidate('mentor_teams_');
+  fastCache.invalidate('all_teams_');
+  fastCache.invalidate('team_directory');
+}
+
 export class TeamService {
+  private static async fetchSyncSnapshot(): Promise<SyncSnapshot> {
+    return fastCache.dedupe(
+      'sync_snapshot',
+      async () => {
+        const recordsByType = new Map<string, Record<string, unknown>[]>();
+        const profilesById = new Map<string, Record<string, unknown>>();
+        const teamsById = new Map<number, Record<string, unknown>>();
+        const marksVisibleByTeam = new Map<number, boolean>();
+
+        try {
+          let sinceSeq = 0;
+          let pages = 0;
+          let hasMore = true;
+
+          while (hasMore && pages < 5) {
+            pages += 1;
+            const res = await apiClient.getJson<{
+              teams?: Record<string, unknown>[];
+              records?: SyncRecordItem[];
+              marks_redacted_team_ids?: number[];
+              next_seq?: number;
+              has_more?: boolean;
+            }>('/api/v1/sync/pull', {
+              queryParameters: { since_seq: sinceSeq, limit: 500 },
+            });
+
+            if (Array.isArray(res?.teams)) {
+              for (const t of res.teams) {
+                const tid = Number(t.id ?? t.team_id);
+                if (tid > 0) teamsById.set(tid, t);
+              }
+            }
+            if (Array.isArray(res?.marks_redacted_team_ids)) {
+              for (const tid of res.marks_redacted_team_ids) {
+                marksVisibleByTeam.set(Number(tid), false);
+              }
+            }
+            if (Array.isArray(res?.records)) {
+              for (const rec of res.records) {
+                if (rec.deleted_at) continue;
+                const bucket = recordsByType.get(rec.entity_type) || [];
+                bucket.push(rec.data);
+                recordsByType.set(rec.entity_type, bucket);
+
+                if (rec.entity_type === 'profiles' && rec.data?.id) {
+                  profilesById.set(String(rec.data.id), rec.data);
+                } else if (rec.entity_type === 'teams' && rec.data?.id) {
+                  teamsById.set(Number(rec.data.id), rec.data);
+                } else if (
+                  rec.entity_type === 'team_evaluations' &&
+                  rec.data?.phase_name === '__MARKS_VISIBILITY__'
+                ) {
+                  const tid = Number(rec.data.team_id);
+                  marksVisibleByTeam.set(tid, Number(rec.data.total_marks ?? 0) >= 1);
+                }
+              }
+            }
+
+            hasMore = Boolean(res?.has_more);
+            if (typeof res?.next_seq === 'number' && res.next_seq > sinceSeq) {
+              sinceSeq = res.next_seq;
+            } else {
+              break;
+            }
+          }
+        } catch (err) {
+          // Admins or tenants with offline_sync disabled gracefully fall back to empty sync delta
+          if (!(err instanceof ApiError && (err.isForbidden || err.isFeatureDisabled))) {
+            throw err;
+          }
+        }
+
+        return { recordsByType, profilesById, teamsById, marksVisibleByTeam };
+      },
+      4_000
+    );
+  }
+
   static async fetchMyTeam(userId: string): Promise<TeamModel | null> {
     return fastCache.dedupe(`my_team_${userId}`, async () => {
-      // Parallelize checking team_members and teams.leader_id
-      const [memberRes, leadRes] = await Promise.all([
-        supabase
-          .from('team_members')
-          .select('team_id')
-          .eq('user_id', userId)
-          .maybeSingle(),
-        supabase
-          .from('teams')
-          .select('*')
-          .eq('leader_id', userId)
-          .maybeSingle(),
-      ]);
-
-      // If backend network error or 500 occurred, check offline cache or throw
-      if (memberRes.error || leadRes.error) {
-        const error = memberRes.error || leadRes.error;
-        try {
-          const cached = sessionStorage.getItem(`trackment_cached_team_${userId}`);
-          if (cached) return JSON.parse(cached);
-        } catch (_) {}
-        throw error;
+      const me = await AuthService.fetchMe();
+      if (!me.teamId) return null;
+      const team = await this.fetchTeamById(me.teamId);
+      if (team?.mentorId) {
+        await AuthService.loadProfile(team.mentorId).catch(() => null);
       }
-
-      if (leadRes.data) {
-        return this.mapTeam(leadRes.data);
-      }
-
-      if (memberRes.data?.team_id) {
-        const { data: teamData, error: teamErr } = await supabase
-          .from('teams')
-          .select('*')
-          .eq('id', memberRes.data.team_id)
-          .maybeSingle();
-
-        if (teamErr) throw teamErr;
-        if (teamData) return this.mapTeam(teamData);
-      }
-
-      return null;
-    }, 25000);
+      return team;
+    });
   }
 
   static async fetchTeamById(teamId: number): Promise<TeamModel | null> {
     return fastCache.dedupe(`team_${teamId}`, async () => {
-      const { data } = await supabase
-        .from('teams')
-        .select('*')
-        .eq('id', teamId)
-        .maybeSingle();
-
-      if (data) return this.mapTeam(data);
-
-      // Fallback to directory RPC
       try {
-        const dir = await this.fetchTeamDirectory();
-        const match = dir.find((d) => d.team.id === teamId);
-        if (match) return match.team;
-      } catch (_) {}
+        const detail = await apiClient.getJson<{
+          team?: Record<string, unknown>;
+          roster?: Record<string, unknown>[];
+        }>(`/api/v1/teams/${teamId}`);
 
-      return null;
-    }, 30000);
+        if (!detail?.team) return null;
+        if (Array.isArray(detail.roster)) {
+          const mappedRoster = detail.roster.map((r) => mapProfileRowToModel(r));
+          fastCache.set(`roster_${teamId}`, mappedRoster, 30_000);
+        }
+        return this.mapTeam(detail.team);
+      } catch (err) {
+        if (err instanceof ApiError && err.statusCode === 404) {
+          return null;
+        }
+        throw err;
+      }
+    });
   }
 
   static async fetchRoster(teamId: number): Promise<ProfileModel[]> {
     return fastCache.dedupe(`roster_${teamId}`, async () => {
-      try {
-        const { data, error } = await supabase
-          .from('team_members')
-          .select('profiles(*)')
-          .eq('team_id', teamId);
+      const detail = await apiClient.getJson<{
+        team?: Record<string, unknown>;
+        roster?: Record<string, unknown>[];
+      }>(`/api/v1/teams/${teamId}`);
 
-        if (!error && data && data.length > 0) {
-          return data
-            .map((d: any) => d.profiles)
-            .filter(Boolean)
-            .map((p: any) => ({
-              id: p.id,
-              email: p.email || '',
-              fullName: p.full_name || '',
-              role: p.role,
-              usn: p.usn,
-              branch: p.branch,
-              section: p.section,
-              semester: p.semester,
-              skills: p.skills || [],
-              interests: p.interests || [],
-              department: p.department,
-              facultyCode: p.faculty_code,
-            }));
-        }
-      } catch (_) {}
-
-      // Fallback to RPC inspect_team_roster
-      try {
-        const { data: res } = await supabase.rpc('inspect_team_roster', {
-          p_team_id: teamId,
-        });
-        if (Array.isArray(res)) {
-          return res.map((r: any) => ({
-            id: (r.id || r.user_id || '').toString(),
-            email: r.email || '',
-            fullName: r.full_name || '',
-            role: r.is_lead ? 'TEAM_LEAD' : r.role || 'STUDENT',
-            usn: r.usn,
-            branch: r.branch,
-            section: r.section,
-            semester: r.semester,
-            skills: r.skills || [],
-            interests: r.interests || [],
-            department: r.department,
-            facultyCode: r.faculty_code,
-          }));
-        }
-      } catch (_) {}
-
-      return [];
-    }, 30000);
+      const rawRoster = Array.isArray(detail?.roster) ? detail.roster : [];
+      const mapped = rawRoster.map((r) => mapProfileRowToModel(r));
+      const leaderId = detail?.team?.leader_id ? String(detail.team.leader_id) : '';
+      return mapped.sort((a, b) => {
+        if (a.id === leaderId) return -1;
+        if (b.id === leaderId) return 1;
+        return a.fullName.localeCompare(b.fullName);
+      });
+    });
   }
 
   static async fetchTeamMembers(teamId: number): Promise<ProfileModel[]> {
@@ -144,161 +194,96 @@ export class TeamService {
   }
 
   static async inspectTeamRoster(teamId: number): Promise<ProfileModel[]> {
-    try {
-      const { data: res, error } = await supabase.rpc('inspect_team_roster', {
-        p_team_id: teamId,
-      });
-      if (!error && Array.isArray(res)) {
-        return res.map((r: any) => ({
-          id: (r.id || r.user_id || '').toString(),
-          email: r.email || '',
-          fullName: r.full_name || '',
-          role: r.is_lead ? 'TEAM_LEAD' : r.role || 'STUDENT',
-          usn: r.usn,
-          branch: r.branch,
-          section: r.section,
-          semester: r.semester,
-          skills: r.skills || [],
-          interests: r.interests || [],
-          department: r.department,
-          facultyCode: r.faculty_code,
-        }));
-      }
-    } catch (_) {}
     return this.fetchRoster(teamId);
   }
 
   static async fetchBatchRosters(teamIds: number[]): Promise<Record<number, ProfileModel[]>> {
-    const out: Record<number, ProfileModel[]> = {};
-    if (teamIds.length === 0) return out;
-    for (const tid of teamIds) out[tid] = [];
-    try {
-      const { data, error } = await supabase
-        .from('team_members')
-        .select('team_id, profiles(*)')
-        .in('team_id', teamIds);
+    const result: Record<number, ProfileModel[]> = {};
+    if (teamIds.length === 0) return result;
+    const uniqueIds = Array.from(new Set(teamIds.filter((id) => id > 0)));
 
-      if (!error && Array.isArray(data)) {
-        for (const row of data as any[]) {
-          const tid = Number(row.team_id);
-          const p = row.profiles;
-          if (!p) continue;
-          out[tid] = out[tid] || [];
-          out[tid].push({
-            id: p.id,
-            email: p.email || '',
-            fullName: p.full_name || '',
-            role: p.role,
-            usn: p.usn,
-            branch: p.branch,
-            section: p.section,
-            semester: p.semester,
-            skills: p.skills || [],
-            interests: p.interests || [],
-            department: p.department,
-            facultyCode: p.faculty_code,
-          });
-        }
-        return out;
+    // Bounded concurrency batch of 6 requests to avoid rate-limit bursts
+    const CONCURRENCY = 6;
+    for (let i = 0; i < uniqueIds.length; i += CONCURRENCY) {
+      const chunk = uniqueIds.slice(i, i + CONCURRENCY);
+      const settled = await Promise.all(
+        chunk.map(async (tid) => {
+          const roster = await this.fetchRoster(tid).catch(() => [] as ProfileModel[]);
+          return [tid, roster] as const;
+        })
+      );
+      for (const [tid, roster] of settled) {
+        result[tid] = roster;
       }
-    } catch (_) {}
-
-    await Promise.all(
-      teamIds.map(async (tid) => {
-        out[tid] = await this.inspectTeamRoster(tid);
-      })
-    );
-    return out;
+    }
+    return result;
   }
 
   static async findTeamByCode(code: string): Promise<TeamModel | null> {
-    const cleanCode = code.trim().toUpperCase();
-    if (!cleanCode) return null;
-    const dir = await this.fetchTeamDirectory(200, 0);
-    return dir.find((d) => d.team.teamCode.toUpperCase() === cleanCode)?.team ?? null;
+    const upper = code.trim().toUpperCase();
+    if (!upper) return null;
+
+    const dir = await apiClient
+      .getJson<{ items?: Record<string, unknown>[] }>('/api/v1/teams', {
+        queryParameters: { mode: 'directory', limit: 100 },
+      })
+      .catch(() => ({ items: [] }));
+
+    const match = (dir?.items || []).find(
+      (item) => String(item.team_code ?? '').trim().toUpperCase() === upper
+    );
+    if (match) return this.mapTeam(match);
+
+    const defRes = await apiClient
+      .getJson<{ items?: Record<string, unknown>[] }>('/api/v1/teams', {
+        queryParameters: { mode: 'default', limit: 100 },
+      })
+      .catch(() => ({ items: [] }));
+    const defMatch = (defRes?.items || []).find(
+      (item) => String(item.team_code ?? '').trim().toUpperCase() === upper
+    );
+    return defMatch ? this.mapTeam(defMatch) : null;
   }
 
-  static async updateTeamName(teamId: number, newTeamName: string): Promise<void> {
-    const clean = newTeamName.trim();
-    if (!clean) throw new Error('Team name cannot be empty.');
-    fastCache.invalidate(`team_${teamId}`);
-    fastCache.invalidate('my_team_');
-    fastCache.invalidate('team_directory');
-
-    const { error: rpcErr } = await supabase.rpc('update_team_name', {
-      p_team_id: teamId,
-      p_new_name: clean,
-    });
-    if (!rpcErr) return;
-
-    const isMissing =
-      rpcErr.code === 'PGRST202' ||
-      rpcErr.code === '42883' ||
-      rpcErr.message?.includes('does not exist');
-    if (!isMissing) throw rpcErr;
-
-    const { error } = await supabase
-      .from('teams')
-      .update({ team_name: clean, updated_at: new Date().toISOString() })
-      .eq('id', teamId);
-    if (error) throw error;
+  static async updateTeamName(_teamId: number, _newTeamName: string): Promise<void> {
+    throw new Error('Team names are locked after formation under current workspace policy.');
   }
 
   static async fetchMentorTeams(mentorId: string): Promise<TeamModel[]> {
-    const { data } = await supabase
-      .from('teams')
-      .select('*')
-      .eq('mentor_id', mentorId)
-      .order('team_name');
-    return (data || []).map(this.mapTeam);
+    return fastCache.dedupe(`mentor_teams_${mentorId}`, async () => {
+      const res = await apiClient.getJson<{ items?: Record<string, unknown>[] }>('/api/v1/teams', {
+        queryParameters: { mode: 'default', limit: 100 },
+      });
+      const items = Array.isArray(res?.items) ? res.items : [];
+      return items.map((r) => this.mapTeam(r));
+    });
   }
 
   static async fetchAllTeams(excludeTeamId?: number, limit = 50, offset = 0): Promise<TeamModel[]> {
-    return fastCache.dedupe(`all_teams_${excludeTeamId || 0}_${limit}_${offset}`, async () => {
-      let { data, error } = await supabase.rpc('get_recruiting_teams', {
-        p_limit: limit,
-        p_offset: offset,
+    const cacheKey = `all_teams_${excludeTeamId ?? 'none'}_${limit}_${offset}`;
+    return fastCache.dedupe(cacheKey, async () => {
+      const res = await apiClient.getJson<{ items?: Record<string, unknown>[] }>('/api/v1/teams', {
+        queryParameters: { mode: 'recruiting', limit, cursor: offset },
       });
-
-      if (
-        error &&
-        (error.code === 'PGRST202' || error.code === '42883' || error.message?.includes('does not exist'))
-      ) {
-        const legacy = await supabase.rpc('get_recruiting_teams');
-        data = legacy.data;
-        error = legacy.error;
-      }
-
-      if (error) throw error;
-      const teams = (Array.isArray(data) ? data : []).map(this.mapTeam);
-      return excludeTeamId ? teams.filter((t) => t.id !== excludeTeamId) : teams;
-    }, 20000);
+      const items = Array.isArray(res?.items) ? res.items : [];
+      const mapped = items.map((r) => this.mapTeam(r));
+      return excludeTeamId ? mapped.filter((t) => t.id !== excludeTeamId) : mapped;
+    });
   }
 
   static async fetchTeamDirectory(limit = 100, offset = 0): Promise<TeamDirectoryEntry[]> {
     return fastCache.dedupe(`team_directory_${limit}_${offset}`, async () => {
-      let { data, error } = await supabase.rpc('get_team_directory', {
-        p_limit: limit,
-        p_offset: offset,
+      const res = await apiClient.getJson<{ items?: Record<string, unknown>[] }>('/api/v1/teams', {
+        queryParameters: { mode: 'directory', limit, cursor: offset },
       });
-
-      if (
-        error &&
-        (error.code === 'PGRST202' || error.code === '42883' || error.message?.includes('does not exist'))
-      ) {
-        const legacy = await supabase.rpc('get_team_directory');
-        data = legacy.data;
-        error = legacy.error;
-      }
-
-      if (error) throw error;
-      return (Array.isArray(data) ? data : []).map((d: any) => ({
-        team: this.mapTeam(d),
-        leaderName: d.leader_name || d.leader?.full_name,
-        leaderUsn: d.leader_usn || d.leader?.usn,
-        leaderEmail: d.leader_email || d.leader?.email,
+      const items = Array.isArray(res?.items) ? res.items : [];
+      return items.map((r) => ({
+        team: this.mapTeam(r),
+        leaderName: r.leader_name ? String(r.leader_name) : undefined,
+        leaderUsn: r.leader_usn ? String(r.leader_usn) : undefined,
+        leaderEmail: r.leader_email ? String(r.leader_email) : undefined,
       }));
-    }, 20000);
+    });
   }
 
   static async createTeam(data: {
@@ -311,44 +296,27 @@ export class TeamService {
     theme: string;
     projectCategory?: string;
     branch: string;
+    maxSize?: number;
+    isRecruiting?: boolean;
     invitees?: ProfileModel[];
     onInviteWarning?: (msg: string) => void;
   }): Promise<TeamModel> {
-    const leaderId = data.leaderId || (await supabase.auth.getUser()).data.user?.id;
-    if (!leaderId) throw new Error('Not signed in');
+    const created = await apiClient.postJson<Record<string, unknown>>('/api/v1/teams', {
+      team_code: generateSecureTeamCode(),
+      team_name: data.teamName.trim(),
+      project_title: data.projectTitle.trim(),
+      project_gist: data.projectGist.trim(),
+      abstract: data.abstractText?.trim() || data.projectGist.trim() || null,
+      objectives: data.objectives?.trim() || null,
+      theme: data.theme.trim(),
+      branch: data.branch.trim() || 'CSE',
+      max_size: data.maxSize ?? 4,
+      is_recruiting: data.isRecruiting ?? true,
+    });
 
-    const teamCode = generateSecureTeamCode();
-
-    const insertPayload: Record<string, unknown> = {
-      team_code: teamCode,
-      team_name: data.teamName,
-      project_title: data.projectTitle,
-      project_gist: data.projectGist,
-      theme: data.theme,
-      branch: data.branch,
-      leader_id: leaderId,
-    };
-    if (data.abstractText !== undefined && data.abstractText.trim()) {
-      insertPayload.abstract = data.abstractText.trim();
-    }
-    if (data.objectives !== undefined && data.objectives.trim()) {
-      insertPayload.objectives = data.objectives.trim();
-    }
-    if (data.projectCategory !== undefined && data.projectCategory.trim()) {
-      insertPayload.project_category = data.projectCategory.trim();
-    }
-
-    const { data: created, error } = await supabase
-      .from('teams')
-      .insert(insertPayload)
-      .select()
-      .single();
-
-    if (error) throw error;
     const team = this.mapTeam(created);
-    fastCache.invalidate('my_team_');
-    fastCache.invalidate('all_teams_');
-    fastCache.invalidate('team_directory');
+    invalidateTeamCaches();
+    TeamSyncBroadcaster.emit(team.id, 'team');
 
     if (data.invitees && data.invitees.length > 0) {
       for (const inv of data.invitees) {
@@ -356,8 +324,7 @@ export class TeamService {
           await this.sendInvitation(team.id, inv.id);
         } catch (invErr: unknown) {
           const msg =
-            (invErr as { message?: string } | null)?.message ||
-            `Could not invite ${inv.fullName}.`;
+            invErr instanceof Error ? invErr.message : `Could not invite ${inv.fullName}.`;
           data.onInviteWarning?.(`${inv.fullName}: ${msg}`);
         }
       }
@@ -376,181 +343,76 @@ export class TeamService {
     objectives?: string;
     projectCategory?: string;
   }): Promise<void> {
-    fastCache.invalidate(`team_${data.teamId}`);
-    fastCache.invalidate('my_team_');
-    fastCache.invalidate('team_directory');
-
-    const { error: rpcError } = await supabase.rpc('update_team_project_info', {
-      p_team_id: data.teamId,
-      p_project_title: data.projectTitle,
-      p_abstract: data.abstractText ?? data.projectGist ?? '',
-      p_objectives: data.objectives ?? '',
-      p_theme: data.theme || null,
+    await apiClient.patchJson(`/api/v1/teams/${data.teamId}/project`, {
+      project_title: data.projectTitle.trim(),
+      abstract: (data.abstractText ?? data.projectGist ?? '').trim(),
+      objectives: (data.objectives ?? '').trim(),
+      theme: data.theme.trim() || null,
     });
 
-    if (!rpcError) {
-      if (data.projectCategory) {
-        await supabase
-          .from('teams')
-          .update({ project_category: data.projectCategory })
-          .eq('id', data.teamId);
-      }
-      return;
-    }
-
-    if (
-      rpcError.code === 'PGRST202' ||
-      rpcError.code === '42883' ||
-      rpcError.message?.includes('function') ||
-      rpcError.message?.includes('does not exist')
-    ) {
-      const { data: updatedRows, error: updateErr } = await supabase
-        .from('teams')
-        .update({
-          project_title: data.projectTitle,
-          project_gist: data.projectGist,
-          theme: data.theme,
-          branch: data.branch,
-          abstract: data.abstractText || null,
-          objectives: data.objectives || null,
-          ...(data.projectCategory ? { project_category: data.projectCategory } : {}),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', data.teamId)
-        .select('id');
-
-      if (updateErr) throw updateErr;
-      if (!updatedRows || updatedRows.length === 0) {
-        throw new Error('Project info update failed: team not found or permission denied.');
-      }
-      return;
-    }
-
-    throw rpcError;
+    invalidateTeamCaches(data.teamId);
+    TeamSyncBroadcaster.emit(data.teamId, 'team');
   }
 
   static async updateProgress(data: {
     teamId: number;
     progressPct: number;
     milestoneNote: string;
+    updatedBy?: string;
   }): Promise<void> {
-    fastCache.invalidate(`team_${data.teamId}`);
-    fastCache.invalidate('my_team_');
-
-    const { error: rpcError } = await supabase.rpc('update_team_progress', {
-      p_team_id: data.teamId,
-      p_progress_pct: data.progressPct,
-      p_milestone_note: data.milestoneNote,
+    await apiClient.patchJson(`/api/v1/teams/${data.teamId}/progress`, {
+      progress_pct: Math.max(0, Math.min(100, Math.round(data.progressPct))),
+      milestone_note: data.milestoneNote.trim(),
     });
 
-    if (!rpcError) return;
-
-    if (
-      rpcError.code === 'PGRST202' ||
-      rpcError.code === '42883' ||
-      rpcError.message?.includes('function') ||
-      rpcError.message?.includes('does not exist')
-    ) {
-      const { data: updated, error: updateErr } = await supabase
-        .from('teams')
-        .update({ current_progress_pct: data.progressPct, updated_at: new Date().toISOString() })
-        .eq('id', data.teamId)
-        .select('id');
-
-      if (updateErr) throw updateErr;
-      if (!updated || updated.length === 0) {
-        throw new Error('Failed to update progress: team not found or unauthorized.');
-      }
-
-      const user = (await supabase.auth.getUser()).data.user;
-      if (user) {
-        const { error: histErr } = await supabase.from('progress_history').insert({
-          team_id: data.teamId,
-          updated_by: user.id,
-          progress_pct: data.progressPct,
-          milestone_note: data.milestoneNote,
-        });
-        if (histErr) throw histErr;
-      }
-      return;
-    }
-
-    throw rpcError;
+    invalidateTeamCaches(data.teamId);
+    TeamSyncBroadcaster.emit(data.teamId, 'team');
   }
 
   static async fetchProgressHistory(teamId: number): Promise<ProgressHistoryEntry[]> {
-    const { data } = await supabase
-      .from('progress_history')
-      .select('*')
-      .eq('team_id', teamId)
-      .order('recorded_at', { ascending: false });
-
-    return (data || []).map((d: any) => ({
-      id: d.id,
-      teamId: d.team_id,
-      updatedBy: d.updated_by,
-      progressPct: d.progress_pct,
-      milestoneNote: d.milestone_note,
-      recordedAt: d.recorded_at,
-    }));
+    const snapshot = await this.fetchSyncSnapshot();
+    const rawList = snapshot.recordsByType.get('progress_history') || [];
+    return rawList
+      .filter((r) => Number(r.team_id) === teamId)
+      .map((r) => ({
+        id: Number(r.id),
+        teamId: Number(r.team_id),
+        updatedBy: String(r.updated_by ?? ''),
+        progressPct: Number(r.progress_pct ?? 0),
+        milestoneNote: String(r.milestone_note ?? ''),
+        recordedAt: String(r.recorded_at ?? r.created_at ?? new Date().toISOString()),
+      }))
+      .sort((a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime());
   }
 
-  static async leaveTeam(): Promise<number> {
-    fastCache.invalidate('my_team_');
-    fastCache.invalidate('roster_');
-    fastCache.invalidate('team_');
-
-    const { data: res, error } = await supabase.rpc('leave_team');
-    if (error) throw error;
-
-    let removed = 0;
-    let paths: string[] = [];
-    if (res && typeof res === 'object') {
-      removed = res.contributions_removed || 0;
-      paths = Array.isArray(res.storage_paths) ? res.storage_paths : [];
+  static async leaveTeam(teamIdOverride?: number): Promise<number> {
+    let resolvedTeamId = teamIdOverride;
+    if (!resolvedTeamId) {
+      const me = await AuthService.fetchMe();
+      if (!me.teamId) {
+        throw new Error('You are not currently in an active team.');
+      }
+      resolvedTeamId = me.teamId;
     }
-    if (paths.length > 0) {
-      try {
-        await supabase.storage.from(PROOFS_BUCKET).remove(paths);
-      } catch (_) {}
-    }
-    return removed;
+
+    const res = await apiClient.postJson<{ team_id?: number; removed_contributions?: number }>(
+      `/api/v1/teams/${resolvedTeamId}/leave`,
+      {}
+    );
+    invalidateTeamCaches(resolvedTeamId);
+    TeamSyncBroadcaster.emit(resolvedTeamId, 'members');
+    return Number(res?.removed_contributions ?? 0);
   }
 
-  static async removeTeamMember(teamId: number, memberId: string): Promise<void> {
-    fastCache.invalidate(`roster_${teamId}`);
-    fastCache.invalidate(`team_${teamId}`);
-    fastCache.invalidate(`my_team_${memberId}`);
-
-    const { data: res, error: rpcError } = await supabase.rpc('remove_team_member', {
-      p_team_id: teamId,
-      p_member_id: memberId,
-    });
-
-    if (rpcError) throw rpcError;
-
-    if (res && res.storage_paths && Array.isArray(res.storage_paths) && res.storage_paths.length > 0) {
-      await supabase.storage.from(PROOFS_BUCKET).remove(res.storage_paths).catch(() => {});
-    }
+  static async removeTeamMember(_teamId: number, _memberId: string): Promise<void> {
+    throw new Error(
+      'Team leads cannot forcibly remove teammates; the member must leave using the Leave Team action or contact an administrator.'
+    );
   }
 
-  static async fetchDepartures(teamId: number): Promise<TeamDeparture[]> {
-    const { data } = await supabase
-      .from('team_departures')
-      .select('*')
-      .eq('team_id', teamId)
-      .order('left_at', { ascending: false });
-
-    return (data || []).map((d: any) => ({
-      id: d.id,
-      teamId: d.team_id,
-      userId: d.user_id,
-      fullName: d.full_name,
-      usn: d.usn,
-      contributionsRemoved: d.contributions_removed || 0,
-      joinedAt: d.joined_at,
-      leftAt: d.left_at,
-    }));
+  static async fetchDepartures(_teamId: number): Promise<TeamDeparture[]> {
+    // Departure audit records are privileged and no longer exposed via client-side PostgREST reads
+    return [];
   }
 
   static async claimTeam(params: {
@@ -558,70 +420,31 @@ export class TeamService {
     mentorId: string;
     teamCode?: string;
   }): Promise<TeamModel | null> {
-    fastCache.invalidate('my_teams_mentor_');
-    fastCache.invalidate(`team_${params.teamId}`);
+    let resolvedTeamId = params.teamId;
+    const cleanCode = params.teamCode?.trim().toUpperCase();
 
-    if (params.teamCode) {
-      const cleanCode = params.teamCode.trim().toUpperCase();
-      const { data: codeRes, error: codeErr } = await supabase.rpc('claim_team_by_code', {
-        p_code: cleanCode,
-      });
-      if (!codeErr) {
-        if (codeRes) {
-          const claimedId = typeof codeRes === 'number' ? codeRes : parseInt(String(codeRes), 10);
-          return await this.fetchTeamById(claimedId);
-        }
-        return null;
-      }
-
-      const isMissingCodeRpc =
-        codeErr.code === 'PGRST202' ||
-        codeErr.code === '42883' ||
-        codeErr.message?.includes('does not exist');
-      if (!isMissingCodeRpc) throw codeErr;
-
-      const { data: idWithCodeRes, error: idWithCodeErr } = await supabase.rpc('claim_team_by_id', {
-        p_team_id: params.teamId,
-        p_team_code: cleanCode,
-      });
-      if (idWithCodeErr) throw idWithCodeErr;
-      return idWithCodeRes ? await this.fetchTeamById(params.teamId) : null;
+    if ((!resolvedTeamId || resolvedTeamId <= 0) && cleanCode) {
+      const found = await this.findTeamByCode(cleanCode);
+      if (!found) return null;
+      resolvedTeamId = found.id;
     }
+    if (!resolvedTeamId || resolvedTeamId <= 0) return null;
 
-    const { data: res, error: idErr } = await supabase.rpc('claim_team_by_id', {
-      p_team_id: params.teamId,
-    });
-    if (idErr) throw idErr;
+    const claimRes = await apiClient.postJson<{ claimed?: boolean }>(
+      `/api/v1/teams/${resolvedTeamId}/claim`,
+      cleanCode ? { team_code: cleanCode } : {}
+    );
+    if (!claimRes?.claimed) return null;
 
-    return res ? await this.fetchTeamById(params.teamId) : null;
+    invalidateTeamCaches(resolvedTeamId);
+    TeamSyncBroadcaster.emit(resolvedTeamId, 'team');
+    return this.fetchTeamById(resolvedTeamId);
   }
 
   static async abandonTeam(teamId: number): Promise<void> {
-    fastCache.invalidate('my_teams_mentor_');
-    fastCache.invalidate(`team_${teamId}`);
-
-    const { error: rpcError } = await supabase.rpc('abandon_team', { p_team_id: teamId });
-    if (!rpcError) return;
-
-    if (
-      rpcError.code === 'PGRST202' ||
-      rpcError.code === '42883' ||
-      rpcError.message?.includes('function') ||
-      rpcError.message?.includes('does not exist')
-    ) {
-      const { data: updated, error } = await supabase
-        .from('teams')
-        .update({ mentor_id: null, updated_at: new Date().toISOString() })
-        .eq('id', teamId)
-        .select('id');
-      if (error) throw error;
-      if (!updated || updated.length === 0) {
-        throw new Error('Could not release team: team not found or permission denied.');
-      }
-      return;
-    }
-
-    throw rpcError;
+    await apiClient.postJson(`/api/v1/teams/${teamId}/abandon`, {});
+    invalidateTeamCaches(teamId);
+    TeamSyncBroadcaster.emit(teamId, 'team');
   }
 
   static async searchAvailableStudents(
@@ -633,59 +456,47 @@ export class TeamService {
     offset = 0
   ): Promise<ProfileModel[]> {
     const cacheKey = `avail_students_${query.trim().toLowerCase()}_${branch.trim().toLowerCase()}_${section}_${semester ?? 'all'}_${limit}_${offset}`;
-    return fastCache.dedupe(cacheKey, async () => {
-      let { data, error } = await supabase.rpc('search_available_students', {
-        p_query: query || null,
-        p_branch: branch || null,
-        p_section: section || null,
-        p_semester: semester ?? null,
-        p_limit: limit,
-        p_offset: offset,
-      });
-
-      if (
-        error &&
-        (error.code === 'PGRST202' || error.code === '42883' || error.message?.includes('does not exist'))
-      ) {
-        const legacy = await supabase.rpc('search_available_students', {
-          p_query: query,
-          p_branch: branch || null,
-        });
-        data = legacy.data;
-        error = legacy.error;
-      }
-
-      if (error) throw error;
-      return (Array.isArray(data) ? data : []).map((p: any) => ({
-        id: p.id,
-        email: p.email || '',
-        fullName: p.full_name || '',
-        role: 'STUDENT',
-        usn: p.usn,
-        branch: p.branch,
-        section: p.section,
-        semester: p.semester,
-        skills: p.skills || [],
-        interests: p.interests || [],
-      }));
-    }, 15000);
+    return fastCache.dedupe(
+      cacheKey,
+      async () => {
+        const rows = await apiClient.getJson<Record<string, unknown>[]>(
+          '/api/v1/teams/available-students',
+          {
+            queryParameters: {
+              query: query.trim() || undefined,
+              branch: branch.trim() || undefined,
+              section: section.trim() || undefined,
+              semester: semester ?? undefined,
+              limit,
+              offset,
+            },
+          }
+        );
+        const list = Array.isArray(rows) ? rows : [];
+        return list.map((p) => mapProfileRowToModel(p, 'STUDENT'));
+      },
+      15_000
+    );
   }
 
   static async fetchSentInvitations(teamId: number): Promise<TeamInvitationModel[]> {
-    const { data } = await supabase
-      .from('team_invitations')
-      .select('*, teams(team_name)')
-      .eq('team_id', teamId)
-      .order('created_at', { ascending: false });
-
-    return (data || []).map((d: any) => ({
-      id: d.id,
-      teamId: d.team_id,
-      teamName: d.teams?.team_name,
-      studentId: d.student_id,
-      status: d.status,
-      createdAt: d.created_at,
-    }));
+    const snapshot = await this.fetchSyncSnapshot();
+    const rawList = snapshot.recordsByType.get('team_invitations') || [];
+    return rawList
+      .filter((r) => Number(r.team_id) === teamId)
+      .map((r) => {
+        const id = Number(r.id);
+        teamIdByInvitationCache.set(id, teamId);
+        return {
+          id,
+          teamId,
+          studentId: String(r.student_id ?? ''),
+          inviteeId: String(r.student_id ?? ''),
+          status: String(r.status ?? 'PENDING') as TeamInvitationModel['status'],
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
   static async fetchTeamSentInvitations(teamId: number): Promise<TeamInvitationModel[]> {
@@ -693,47 +504,71 @@ export class TeamService {
   }
 
   static async fetchStudentInvitations(studentId: string): Promise<TeamInvitationModel[]> {
-    return this.fetchTeamInvitations(studentId);
+    const snapshot = await this.fetchSyncSnapshot();
+    const rawList = snapshot.recordsByType.get('team_invitations') || [];
+    return rawList
+      .filter((r) => String(r.student_id ?? '') === studentId && r.status === 'PENDING')
+      .map((r) => {
+        const id = Number(r.id);
+        const tid = Number(r.team_id);
+        teamIdByInvitationCache.set(id, tid);
+        const tRaw = snapshot.teamsById.get(tid);
+        const leaderProf = tRaw?.leader_id
+          ? snapshot.profilesById.get(String(tRaw.leader_id))
+          : undefined;
+        return {
+          id,
+          teamId: tid,
+          teamName: tRaw?.team_name ? String(tRaw.team_name) : `Team #${tid}`,
+          projectTitle: tRaw?.project_title ? String(tRaw.project_title) : undefined,
+          leaderName: leaderProf?.full_name ? String(leaderProf.full_name) : undefined,
+          leaderBranch: tRaw?.branch ? String(tRaw.branch) : undefined,
+          studentId: String(r.student_id ?? ''),
+          inviteeId: String(r.student_id ?? ''),
+          status: String(r.status ?? 'PENDING') as TeamInvitationModel['status'],
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
   static async fetchTeamInvitations(studentId: string): Promise<TeamInvitationModel[]> {
-    const { data } = await supabase
-      .from('team_invitations')
-      .select('*, teams(team_name, project_title, branch, leader:profiles!leader_id(full_name, branch))')
-      .eq('student_id', studentId)
-      .eq('status', 'PENDING')
-      .order('created_at', { ascending: false });
+    return this.fetchStudentInvitations(studentId);
+  }
 
-    return (data || []).map((d: any) => ({
-      id: d.id,
-      teamId: d.team_id,
-      teamName: d.teams?.team_name,
-      projectTitle: d.teams?.project_title,
-      leaderName: d.teams?.leader?.full_name,
-      leaderBranch: d.teams?.leader?.branch || d.teams?.branch,
-      studentId: d.student_id,
-      status: d.status,
-      createdAt: d.created_at,
-    }));
+  private static async resolveInvitationTeamId(invitationId: number): Promise<number> {
+    const cached = teamIdByInvitationCache.get(invitationId);
+    if (cached) return cached;
+    const snapshot = await this.fetchSyncSnapshot();
+    const match = (snapshot.recordsByType.get('team_invitations') || []).find(
+      (r) => Number(r.id) === invitationId
+    );
+    if (match) return Number(match.team_id);
+    throw new Error('Invitation team context could not be resolved.');
   }
 
   static async cancelInvitation(teamIdOrId: number, studentId?: string): Promise<void> {
-    if (studentId !== undefined) {
-      const { error } = await supabase
-        .from('team_invitations')
-        .update({ status: 'CANCELLED' })
-        .eq('team_id', teamIdOrId)
-        .eq('student_id', studentId)
-        .eq('status', 'PENDING');
-      if (error) throw error;
+    let targetTeamId: number;
+    let invitationId = teamIdOrId;
+
+    if (studentId) {
+      const sent = await this.fetchSentInvitations(teamIdOrId);
+      const pending = sent.find(
+        (inv) => inv.studentId === studentId && inv.status === 'PENDING'
+      );
+      if (!pending) return;
+      invitationId = pending.id;
+      targetTeamId = teamIdOrId;
     } else {
-      const { error } = await supabase
-        .from('team_invitations')
-        .update({ status: 'CANCELLED' })
-        .eq('id', teamIdOrId)
-        .eq('status', 'PENDING');
-      if (error) throw error;
+      targetTeamId = await this.resolveInvitationTeamId(invitationId);
     }
+
+    await apiClient.postJson(`/api/v1/teams/${targetTeamId}/invitations`, {
+      action: 'cancel',
+      invitation_id: invitationId,
+    });
+    invalidateTeamCaches(targetTeamId);
+    TeamSyncBroadcaster.emit(targetTeamId, 'members');
   }
 
   static async cancelTeamInvitation(teamIdOrId: number, studentId?: string): Promise<void> {
@@ -741,886 +576,599 @@ export class TeamService {
   }
 
   static async sendInvitation(teamId: number, studentId: string): Promise<void> {
-    const { data: existing } = await supabase
-      .from('team_invitations')
-      .select('id, status')
-      .eq('team_id', teamId)
-      .eq('student_id', studentId)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (existing) {
-      if (existing.status === 'PENDING') return;
-      if (existing.status === 'REJECTED' || existing.status === 'CANCELLED' || existing.status === 'EXPIRED') {
-        const { error: updErr } = await supabase
-          .from('team_invitations')
-          .update({ status: 'PENDING' })
-          .eq('id', existing.id);
-        if (!updErr) return;
-      }
-    }
-
-    const { error } = await supabase.from('team_invitations').insert({
-      team_id: teamId,
+    await apiClient.postJson(`/api/v1/teams/${teamId}/invitations`, {
+      action: 'create',
       student_id: studentId,
-      status: 'PENDING',
     });
-    if (error) throw error;
+    invalidateTeamCaches(teamId);
+    TeamSyncBroadcaster.emit(teamId, 'members');
   }
 
   static async sendTeamInvitation(teamId: number, studentId: string): Promise<void> {
     return this.sendInvitation(teamId, studentId);
   }
 
-  static async respondToInvitation(invitationId: number, accept: boolean): Promise<void> {
-    const status = accept ? 'ACCEPTED' : 'REJECTED';
-    // Only update status because REVOKE UPDATE / GRANT UPDATE (status) applies to team_invitations
-    const { error } = await supabase
-      .from('team_invitations')
-      .update({ status })
-      .eq('id', invitationId)
-      .eq('status', 'PENDING');
-    if (error) throw error;
-    fastCache.invalidate('my_team_');
-    fastCache.invalidate('roster_');
-    fastCache.invalidate('team_');
+  static async respondToInvitation(
+    invitationId: number,
+    accept: boolean,
+    teamIdOverride?: number
+  ): Promise<void> {
+    const teamId = teamIdOverride ?? (await this.resolveInvitationTeamId(invitationId));
+    await apiClient.postJson(`/api/v1/teams/${teamId}/invitations`, {
+      action: accept ? 'accept' : 'reject',
+      invitation_id: invitationId,
+    });
+    invalidateTeamCaches();
+    TeamSyncBroadcaster.emit(teamId, 'members');
   }
 
-  static async fetchJoinRequests(teamId: number, pendingOnly = false): Promise<JoinRequestModel[]> {
-    // 1. Fetch current team member user IDs + team leader ID so we know all current teammates
-    const [membersRes, teamRes] = await Promise.all([
-      supabase.from('team_members').select('user_id').eq('team_id', teamId),
-      supabase.from('teams').select('leader_id').eq('id', teamId).maybeSingle(),
-    ]);
+  static async fetchJoinRequests(
+    teamId: number,
+    pendingOnly = false
+  ): Promise<JoinRequestModel[]> {
+    const snapshot = await this.fetchSyncSnapshot();
+    const rawList = (snapshot.recordsByType.get('join_requests') || []).filter(
+      (r) => Number(r.team_id) === teamId && (!pendingOnly || r.status === 'PENDING')
+    );
 
-    const activeMemberIds = new Set<string>();
-    if (teamRes.data?.leader_id) {
-      activeMemberIds.add(teamRes.data.leader_id);
-    }
-    (membersRes.data || []).forEach((m: any) => {
-      if (m.user_id) activeMemberIds.add(m.user_id);
-    });
-
-    let query = supabase
-      .from('join_requests')
-      .select('*, profiles:student_id(full_name, usn, branch, skills)')
-      .eq('team_id', teamId);
-
-    if (pendingOnly) {
-      query = query.eq('status', 'PENDING');
-    }
-
-    const { data } = await query.order('created_at', { ascending: false });
-
-    const staleRequestIdsToResolve: number[] = [];
-
-    const mapped = (data || [])
-      .map((d: any) => {
-        const isAlreadyTeammate = activeMemberIds.has(d.student_id);
-        if (isAlreadyTeammate && d.status === 'PENDING') {
-          staleRequestIdsToResolve.push(d.id);
+    let studentLookup = snapshot.profilesById;
+    if (rawList.some((r) => !studentLookup.has(String(r.student_id)))) {
+      const avail = await this.searchAvailableStudents('', '', '', undefined, 100, 0).catch(
+        () => [] as ProfileModel[]
+      );
+      if (avail.length > 0) {
+        const merged = new Map(studentLookup);
+        for (const p of avail) {
+          merged.set(p.id, {
+            id: p.id,
+            full_name: p.fullName,
+            usn: p.usn,
+            branch: p.branch,
+            skills: p.skills,
+          });
         }
+        studentLookup = merged;
+      }
+    }
+
+    return rawList
+      .map((r) => {
+        const id = Number(r.id);
+        const sid = String(r.student_id ?? '');
+        teamIdByJoinRequestCache.set(id, teamId);
+        const prof = studentLookup.get(sid);
         return {
-          id: d.id,
-          teamId: d.team_id,
-          studentId: d.student_id,
-          studentName: d.profiles?.full_name,
-          studentUsn: d.profiles?.usn,
-          studentBranch: d.profiles?.branch,
-          skills: d.profiles?.skills || [],
-          message: d.message,
-          status: isAlreadyTeammate ? 'ACCEPTED' : d.status,
-          createdAt: d.created_at,
-          isAlreadyTeammate,
+          id,
+          teamId,
+          studentId: sid,
+          studentName: prof?.full_name ? String(prof.full_name) : undefined,
+          studentUsn: prof?.usn ? String(prof.usn) : undefined,
+          studentBranch: prof?.branch ? String(prof.branch) : undefined,
+          skills: Array.isArray(prof?.skills) ? prof.skills.map(String) : undefined,
+          message: r.message ? String(r.message) : undefined,
+          note: r.message ? String(r.message) : undefined,
+          status: String(r.status ?? 'PENDING') as JoinRequestModel['status'],
+          createdAt: String(r.created_at ?? new Date().toISOString()),
         };
       })
-      // If student is already a teammate, they must not show up under pending requests
-      .filter((r: any) => {
-        if (pendingOnly) {
-          return !r.isAlreadyTeammate && r.status === 'PENDING';
-        }
-        return true;
-      });
-
-    // Auto-resolve stale pending requests in database so they don't linger
-    if (staleRequestIdsToResolve.length > 0) {
-      supabase
-        .from('join_requests')
-        .update({ status: 'ACCEPTED', updated_at: new Date().toISOString() })
-        .in('id', staleRequestIdsToResolve)
-        .then(() => {});
-    }
-
-    return mapped;
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
-  static async sendJoinRequest(teamId: number, studentId: string, message = ''): Promise<void> {
-    const { error } = await supabase.from('join_requests').insert({
-      team_id: teamId,
-      student_id: studentId,
+  static async sendJoinRequest(teamId: number, _studentId: string, message = ''): Promise<void> {
+    await apiClient.postJson(`/api/v1/teams/${teamId}/join-requests`, {
+      action: 'create',
       message: message.trim() || null,
-      status: 'PENDING',
     });
-    if (error) throw error;
+    invalidateTeamCaches(teamId);
+    TeamSyncBroadcaster.emit(teamId, 'members');
   }
 
-  static async respondToJoinRequest(requestId: number, accept: boolean): Promise<void> {
-    const { data: req } = await supabase
-      .from('join_requests')
-      .select('student_id, team_id')
-      .eq('id', requestId)
-      .maybeSingle();
-
-    if (accept) {
-      const { error: rpcError } = await supabase.rpc('accept_join_request', { p_request_id: requestId });
-      if (rpcError) throw rpcError;
-
-      if (req) {
-        fastCache.invalidate(`roster_${req.team_id}`);
-        fastCache.invalidate(`my_team_${req.student_id}`);
-        fastCache.invalidate(`team_${req.team_id}`);
-      }
-      return;
+  static async respondToJoinRequest(
+    requestId: number,
+    accept: boolean,
+    teamIdOverride?: number
+  ): Promise<void> {
+    let teamId = teamIdOverride ?? teamIdByJoinRequestCache.get(requestId);
+    if (!teamId) {
+      const snapshot = await this.fetchSyncSnapshot();
+      const found = (snapshot.recordsByType.get('join_requests') || []).find(
+        (r) => Number(r.id) === requestId
+      );
+      if (found) teamId = Number(found.team_id);
+    }
+    if (!teamId) {
+      throw new Error('Team context missing for join request response.');
     }
 
-    const { error } = await supabase
-      .from('join_requests')
-      .update({ status: 'REJECTED' })
-      .eq('id', requestId)
-      .eq('status', 'PENDING');
-    if (error) throw error;
+    await apiClient.postJson(`/api/v1/teams/${teamId}/join-requests`, {
+      action: accept ? 'accept' : 'reject',
+      request_id: requestId,
+    });
+    invalidateTeamCaches(teamId);
+    TeamSyncBroadcaster.emit(teamId, 'members');
   }
 
   static async fetchStudentJoinRequests(studentId: string): Promise<JoinRequestModel[]> {
-    const { data } = await supabase
-      .from('join_requests')
-      .select('*, teams(team_name)')
-      .eq('student_id', studentId)
-      .order('created_at', { ascending: false });
-
-    return (data || []).map((d: any) => ({
-      id: d.id,
-      teamId: d.team_id,
-      studentId: d.student_id,
-      studentName: d.teams?.team_name,
-      message: d.message,
-      status: d.status,
-      createdAt: d.created_at,
-    }));
+    const snapshot = await this.fetchSyncSnapshot();
+    return (snapshot.recordsByType.get('join_requests') || [])
+      .filter((r) => String(r.student_id ?? '') === studentId)
+      .map((r) => {
+        const id = Number(r.id);
+        const tid = Number(r.team_id);
+        teamIdByJoinRequestCache.set(id, tid);
+        return {
+          id,
+          teamId: tid,
+          studentId,
+          message: r.message ? String(r.message) : undefined,
+          status: String(r.status ?? 'PENDING') as JoinRequestModel['status'],
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
   static async listFacultyMentors(query = '', department = ''): Promise<ProfileModel[]> {
-    const cacheKey = `faculty_mentors_${query.trim().toLowerCase()}_${department.trim().toLowerCase()}`;
-    return fastCache.dedupe(cacheKey, async () => {
-      const { data, error } = await supabase.rpc('list_faculty_mentors', {
-        p_query: query || null,
-        p_department: department || null,
-      });
-      if (error) throw error;
-      return (Array.isArray(data) ? data : []).map((p: any) => ({
-        id: p.id,
-        email: p.email || '',
-        fullName: p.full_name || '',
-        role: 'MENTOR',
-        department: p.department,
-        facultyCode: p.faculty_code,
-        skills: [],
-        interests: [],
-      }));
-    }, 60000);
+    const rows = await apiClient.getJson<Record<string, unknown>[]>('/api/v1/mentors', {
+      queryParameters: {
+        query: query.trim() || undefined,
+        department: department.trim() || undefined,
+      },
+    });
+    const list = Array.isArray(rows) ? rows : [];
+    return list.map((m) => mapProfileRowToModel(m, 'MENTOR'));
   }
 
-  static async sendMentorRequest(teamId: number, mentorId: string, message = ''): Promise<void> {
-    fastCache.invalidate(`mentor_requests_${teamId}`);
-    fastCache.invalidate(`incoming_mentor_requests_${mentorId}`);
-
-    const { error: rpcError } = await supabase.rpc('send_mentor_request', {
-      p_team_id: teamId,
-      p_mentor_id: mentorId,
-      p_message: message || null,
+  static async sendMentorRequest(
+    teamId: number,
+    mentorId: string,
+    _message = ''
+  ): Promise<void> {
+    await apiClient.postJson(`/api/v1/teams/${teamId}/mentor-requests`, {
+      action: 'create',
+      mentor_id: mentorId,
     });
-
-    if (!rpcError) return;
-
-    if (
-      rpcError.code === 'PGRST202' ||
-      rpcError.code === '42883' ||
-      rpcError.message?.includes('function') ||
-      rpcError.message?.includes('does not exist')
-    ) {
-      const { error } = await supabase.from('mentor_requests').insert({
-        team_id: teamId,
-        mentor_id: mentorId,
-        message: message.trim() || null,
-        status: 'PENDING',
-      });
-      if (error) throw error;
-      return;
-    }
-
-    throw rpcError;
+    invalidateTeamCaches(teamId);
+    TeamSyncBroadcaster.emit(teamId, 'team');
   }
 
   static async fetchTeamSentMentorRequests(teamId: number): Promise<MentorRequestModel[]> {
-    const { data } = await supabase
-      .from('mentor_requests')
-      .select('*, profiles:mentor_id(full_name, department, faculty_code, email)')
-      .eq('team_id', teamId)
-      .order('created_at', { ascending: false });
+    const [snapshot, mentors] = await Promise.all([
+      this.fetchSyncSnapshot(),
+      this.listFacultyMentors().catch(() => [] as ProfileModel[]),
+    ]);
+    const mentorById = new Map(mentors.map((m) => [m.id, m]));
 
-    return (data || []).map((d: any) => ({
-      id: d.id,
-      teamId: d.team_id,
-      mentorId: d.mentor_id,
-      requestedBy: d.requested_by,
-      mentorName: d.profiles?.full_name,
-      mentorDepartment: d.profiles?.department,
-      mentorFacultyCode: d.profiles?.faculty_code,
-      mentorEmail: d.profiles?.email,
-      status: d.status,
-      message: d.message,
-      createdAt: d.created_at,
-    }));
+    return (snapshot.recordsByType.get('mentor_requests') || [])
+      .filter((r) => Number(r.team_id) === teamId)
+      .map((r) => {
+        const id = Number(r.id);
+        const mid = String(r.mentor_id ?? '');
+        teamIdByMentorRequestCache.set(id, teamId);
+        const mProf = mentorById.get(mid);
+        return {
+          id,
+          teamId,
+          mentorId: mid,
+          requestedBy: r.requested_by ? String(r.requested_by) : undefined,
+          mentorName: mProf?.fullName,
+          mentorDepartment: mProf?.department,
+          mentorFacultyCode: mProf?.facultyCode,
+          mentorEmail: mProf?.email,
+          status: String(r.status ?? 'PENDING') as MentorRequestModel['status'],
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
   static async fetchIncomingMentorRequests(mentorId: string): Promise<MentorRequestModel[]> {
-    const { data } = await supabase
-      .from('mentor_requests')
-      .select('*, teams(team_name, team_code, project_title, project_gist, theme, branch, mentor_id)')
-      .eq('mentor_id', mentorId)
-      .eq('status', 'PENDING')
-      .order('created_at', { ascending: false });
+    const [snapshot, dir] = await Promise.all([
+      this.fetchSyncSnapshot(),
+      this.fetchTeamDirectory(100, 0).catch(() => [] as TeamDirectoryEntry[]),
+    ]);
+    const dirById = new Map(dir.map((d) => [d.team.id, d]));
 
-    const pendingRows = (data || []).filter((d: any) => !d.teams?.mentor_id);
-    const teamIds = pendingRows.map((d: any) => Number(d.team_id)).filter(Boolean);
-
-    let dirEntries: TeamDirectoryEntry[] = [];
-    let rosters: Record<number, ProfileModel[]> = {};
-    if (teamIds.length > 0) {
-      [dirEntries, rosters] = await Promise.all([
-        this.fetchTeamDirectory(200, 0).catch(() => []),
-        this.fetchBatchRosters(teamIds).catch(() => ({})),
-      ]);
-    }
-    const dirMap = new Map<number, TeamDirectoryEntry>();
-    for (const entry of dirEntries) dirMap.set(entry.team.id, entry);
-
-    return pendingRows.map((d: any) => {
-      const tid = Number(d.team_id);
-      const dir = dirMap.get(tid);
-      const roster = rosters[tid] || [];
-      return {
-        id: d.id,
-        teamId: tid,
-        mentorId: d.mentor_id,
-        requestedBy: d.requested_by,
-        teamName: d.teams?.team_name || dir?.team.teamName,
-        teamCode: d.teams?.team_code || dir?.team.teamCode,
-        projectTitle: d.teams?.project_title || dir?.team.projectTitle,
-        projectGist: d.teams?.project_gist || dir?.team.projectGist,
-        theme: d.teams?.theme || dir?.team.theme,
-        branch: d.teams?.branch || dir?.team.branch,
-        leaderName: dir?.leaderName,
-        leaderUsn: dir?.leaderUsn,
-        memberNames: roster.map((m) => m.fullName).filter(Boolean),
-        status: d.status,
-        message: d.message,
-        createdAt: d.created_at,
-      };
-    });
+    return (snapshot.recordsByType.get('mentor_requests') || [])
+      .filter((r) => String(r.mentor_id ?? '') === mentorId && r.status === 'PENDING')
+      .map((r) => {
+        const id = Number(r.id);
+        const tid = Number(r.team_id);
+        teamIdByMentorRequestCache.set(id, tid);
+        const dEntry = dirById.get(tid);
+        const tRaw = snapshot.teamsById.get(tid);
+        return {
+          id,
+          teamId: tid,
+          mentorId,
+          requestedBy: r.requested_by ? String(r.requested_by) : undefined,
+          teamName: dEntry?.team.teamName || (tRaw?.team_name ? String(tRaw.team_name) : `Team #${tid}`),
+          teamCode: dEntry?.team.teamCode || (tRaw?.team_code ? String(tRaw.team_code) : undefined),
+          projectTitle: dEntry?.team.projectTitle || (tRaw?.project_title ? String(tRaw.project_title) : undefined),
+          projectGist: dEntry?.team.projectGist || (tRaw?.project_gist ? String(tRaw.project_gist) : undefined),
+          theme: dEntry?.team.theme || (tRaw?.theme ? String(tRaw.theme) : undefined),
+          branch: dEntry?.team.branch || (tRaw?.branch ? String(tRaw.branch) : undefined),
+          leaderName: dEntry?.leaderName,
+          leaderUsn: dEntry?.leaderUsn,
+          status: String(r.status ?? 'PENDING') as MentorRequestModel['status'],
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
-  static async respondToMentorRequest(requestId: number, accept: boolean): Promise<void> {
-    fastCache.invalidate('mentor_requests_');
-    fastCache.invalidate('incoming_mentor_requests_');
-    fastCache.invalidate('my_teams_mentor_');
-
-    const { error: rpcError } = await supabase.rpc('respond_to_mentor_request', {
-      p_request_id: requestId,
-      p_accept: accept,
-    });
-
-    if (!rpcError) return;
-
-    const isMissing =
-      rpcError.code === 'PGRST202' ||
-      rpcError.code === '42883' ||
-      rpcError.message?.includes('does not exist');
-    if (!isMissing) throw rpcError;
-
-    const { data: reqRow } = await supabase
-      .from('mentor_requests')
-      .select('team_id, mentor_id')
-      .eq('id', requestId)
-      .maybeSingle();
-
-    if (accept && reqRow?.team_id && reqRow?.mentor_id) {
-      await this.claimTeam({ teamId: reqRow.team_id, mentorId: reqRow.mentor_id });
+  static async respondToMentorRequest(
+    requestId: number,
+    accept: boolean,
+    teamIdOverride?: number
+  ): Promise<void> {
+    let teamId = teamIdOverride ?? teamIdByMentorRequestCache.get(requestId);
+    if (!teamId) {
+      const snapshot = await this.fetchSyncSnapshot();
+      const found = (snapshot.recordsByType.get('mentor_requests') || []).find(
+        (r) => Number(r.id) === requestId
+      );
+      if (found) teamId = Number(found.team_id);
     }
-    const { error } = await supabase
-      .from('mentor_requests')
-      .update({ status: accept ? 'ACCEPTED' : 'REJECTED', updated_at: new Date().toISOString() })
-      .eq('id', requestId);
-    if (error) throw error;
+    if (!teamId) {
+      throw new Error('Team context missing for mentor request response.');
+    }
+
+    await apiClient.postJson(`/api/v1/teams/${teamId}/mentor-requests`, {
+      action: accept ? 'accept' : 'reject',
+      request_id: requestId,
+    });
+    invalidateTeamCaches(teamId);
+    TeamSyncBroadcaster.emit(teamId, 'team');
   }
 
   static async cancelMentorRequest(teamId: number, mentorId: string): Promise<void> {
-    fastCache.invalidate(`mentor_requests_${teamId}`);
-    fastCache.invalidate(`incoming_mentor_requests_${mentorId}`);
-    const { error } = await supabase
-      .from('mentor_requests')
-      .update({ status: 'CANCELLED', updated_at: new Date().toISOString() })
-      .eq('team_id', teamId)
-      .eq('mentor_id', mentorId)
-      .eq('status', 'PENDING');
-    if (error) throw error;
+    const sent = await this.fetchTeamSentMentorRequests(teamId);
+    const pending = sent.find((r) => r.mentorId === mentorId && r.status === 'PENDING');
+    if (!pending) return;
+
+    await apiClient.postJson(`/api/v1/teams/${teamId}/mentor-requests`, {
+      action: 'reject',
+      request_id: pending.id,
+    });
+    invalidateTeamCaches(teamId);
+    TeamSyncBroadcaster.emit(teamId, 'team');
   }
 
-  static async fetchIncomingLeadTransfers(userId: string): Promise<LeadTransferRequestModel[]> {
-    const { data } = await supabase
-      .from('lead_transfer_requests')
-      .select('*, teams(team_name), from_user:profiles!from_user_id(full_name)')
-      .eq('to_user_id', userId)
-      .eq('status', 'PENDING');
-
-    return (data || []).map((d: any) => ({
-      id: d.id,
-      teamId: d.team_id,
-      teamName: d.teams?.team_name,
-      fromUserId: d.from_user_id,
-      fromUserName: d.from_user?.full_name,
-      toUserId: d.to_user_id,
-      status: d.status,
-      createdAt: d.created_at,
-    }));
+  static async fetchIncomingLeadTransfers(
+    userId: string
+  ): Promise<LeadTransferRequestModel[]> {
+    const snapshot = await this.fetchSyncSnapshot();
+    return (snapshot.recordsByType.get('lead_transfer_requests') || [])
+      .filter((r) => String(r.to_user_id ?? '') === userId && r.status === 'PENDING')
+      .map((r) => {
+        const id = Number(r.id);
+        const tid = Number(r.team_id);
+        teamIdByLeadTransferCache.set(id, tid);
+        const tRaw = snapshot.teamsById.get(tid);
+        const fromProf = snapshot.profilesById.get(String(r.from_user_id ?? ''));
+        const toProf = snapshot.profilesById.get(String(r.to_user_id ?? ''));
+        return {
+          id,
+          teamId: tid,
+          teamName: tRaw?.team_name ? String(tRaw.team_name) : `Team #${tid}`,
+          fromUserId: String(r.from_user_id ?? ''),
+          fromUserName: fromProf?.full_name ? String(fromProf.full_name) : undefined,
+          toUserId: String(r.to_user_id ?? ''),
+          toUserName: toProf?.full_name ? String(toProf.full_name) : undefined,
+          status: String(r.status ?? 'PENDING') as LeadTransferRequestModel['status'],
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        };
+      });
   }
 
-  static async fetchOutgoingLeadTransfer(teamId: number): Promise<LeadTransferRequestModel | null> {
-    const { data } = await supabase
-      .from('lead_transfer_requests')
-      .select('*, profiles:to_user_id(full_name)')
-      .eq('team_id', teamId)
-      .eq('status', 'PENDING')
-      .maybeSingle();
+  static async fetchOutgoingLeadTransfer(
+    teamId: number
+  ): Promise<LeadTransferRequestModel | null> {
+    const snapshot = await this.fetchSyncSnapshot();
+    const match = (snapshot.recordsByType.get('lead_transfer_requests') || []).find(
+      (r) => Number(r.team_id) === teamId && r.status === 'PENDING'
+    );
+    if (!match) return null;
 
-    if (!data) return null;
+    const id = Number(match.id);
+    teamIdByLeadTransferCache.set(id, teamId);
+    const toProf = snapshot.profilesById.get(String(match.to_user_id ?? ''));
     return {
-      id: data.id,
-      teamId: data.team_id,
-      fromUserId: data.from_user_id,
-      toUserId: data.to_user_id,
-      toUserName: data.profiles?.full_name,
-      status: data.status,
-      createdAt: data.created_at,
+      id,
+      teamId,
+      fromUserId: String(match.from_user_id ?? ''),
+      toUserId: String(match.to_user_id ?? ''),
+      toUserName: toProf?.full_name ? String(toProf.full_name) : undefined,
+      status: 'PENDING',
+      createdAt: String(match.created_at ?? new Date().toISOString()),
     };
   }
 
-  static async requestLeadTransfer(teamId: number, fromUserId: string, toUserId: string): Promise<void> {
-    const { error } = await supabase.from('lead_transfer_requests').insert({
-      team_id: teamId,
-      from_user_id: fromUserId,
+  static async requestLeadTransfer(
+    teamId: number,
+    _fromUserId: string,
+    toUserId: string
+  ): Promise<void> {
+    await apiClient.postJson(`/api/v1/teams/${teamId}/lead-transfer`, {
+      action: 'create',
       to_user_id: toUserId,
-      status: 'PENDING',
     });
-    if (error) throw error;
+    invalidateTeamCaches(teamId);
+    TeamSyncBroadcaster.emit(teamId, 'members');
   }
 
-  static async respondToLeadTransfer(requestId: number, accept: boolean): Promise<void> {
-    const { error } = await supabase.rpc('respond_lead_transfer', {
-      p_request_id: requestId,
-      p_accept: accept,
+  static async respondToLeadTransfer(
+    requestId: number,
+    accept: boolean,
+    teamIdOverride?: number
+  ): Promise<void> {
+    let teamId = teamIdOverride ?? teamIdByLeadTransferCache.get(requestId);
+    if (!teamId) {
+      const snapshot = await this.fetchSyncSnapshot();
+      const found = (snapshot.recordsByType.get('lead_transfer_requests') || []).find(
+        (r) => Number(r.id) === requestId
+      );
+      if (found) teamId = Number(found.team_id);
+    }
+    if (!teamId) {
+      throw new Error('Team context missing for lead transfer response.');
+    }
+
+    await apiClient.postJson(`/api/v1/teams/${teamId}/lead-transfer`, {
+      action: accept ? 'accept' : 'reject',
+      request_id: requestId,
     });
-    if (error) throw error;
-    fastCache.invalidate('my_team_');
-    fastCache.invalidate('roster_');
-    fastCache.invalidate('team_');
+    invalidateTeamCaches(teamId);
+    TeamSyncBroadcaster.emit(teamId, 'members');
   }
 
-  static async cancelLeadTransfer(requestId: number): Promise<void> {
-    const { error } = await supabase
-      .from('lead_transfer_requests')
-      .update({ status: 'CANCELLED' })
-      .eq('id', requestId)
-      .eq('status', 'PENDING');
-    if (error) throw error;
+  static async cancelLeadTransfer(
+    requestId: number,
+    teamIdOverride?: number
+  ): Promise<void> {
+    return this.respondToLeadTransfer(requestId, false, teamIdOverride);
   }
 
-  static async revertLeadToMember(): Promise<void> {
-    fastCache.invalidate('my_team_');
-    fastCache.invalidate('roster_');
-    fastCache.invalidate('team_');
-    const { error } = await supabase.rpc('revert_lead_to_member');
-    if (error) throw error;
+  static async revertLeadToMember(teamIdOverride?: number): Promise<void> {
+    let resolvedTeamId = teamIdOverride;
+    if (!resolvedTeamId) {
+      const me = await AuthService.fetchMe();
+      if (!me.teamId) {
+        throw new Error('No active team found.');
+      }
+      resolvedTeamId = me.teamId;
+    }
+
+    await apiClient.postJson(`/api/v1/teams/${resolvedTeamId}/lead-transfer`, {
+      action: 'revert',
+    });
+    invalidateTeamCaches(resolvedTeamId);
+    TeamSyncBroadcaster.emit(resolvedTeamId, 'members');
   }
 
-  static async fetchBatchTeamEvaluations(teamIds: number[]): Promise<Record<number, TeamEvaluation[]>> {
+  static async fetchBatchTeamEvaluations(
+    teamIds: number[]
+  ): Promise<Record<number, TeamEvaluation[]>> {
     const out: Record<number, TeamEvaluation[]> = {};
     if (teamIds.length === 0) return out;
-    for (const tid of teamIds) out[tid] = [];
+    const uniqueIds = Array.from(new Set(teamIds.filter((id) => id > 0)));
 
-    const { data, error } = await supabase
-      .from('team_evaluations')
-      .select('*, evaluator:profiles!evaluator_id(full_name)')
-      .in('team_id', teamIds)
-      .order('created_at', { ascending: false });
-
-    if (error || !data) return out;
-
-    for (const d of data as any[]) {
-      const tid = Number(d.team_id);
-      const name = String(d.phase_name || '').trim();
-      if (!name || name.startsWith('__')) continue;
-      const defaultMax = name.includes('Phase 1') ? 40 : name.includes('Phase 2') ? 60 : name.includes('Phase 3') ? 100 : 50;
-      out[tid] = out[tid] || [];
-      out[tid].push({
-        id: d.id,
-        teamId: tid,
-        evaluatorId: d.evaluator_id,
-        evaluatorName: d.evaluator?.full_name,
-        phaseName: d.phase_name,
-        totalMarks: Number(d.total_marks || 0),
-        maxMarks: Number(d.max_marks || defaultMax),
-        memberMarks: d.member_marks || {},
-        rubricScores: d.rubric_scores || null,
-        remarks: d.remarks,
-        createdAt: d.created_at,
-      });
+    const CONCURRENCY = 8;
+    for (let i = 0; i < uniqueIds.length; i += CONCURRENCY) {
+      const chunk = uniqueIds.slice(i, i + CONCURRENCY);
+      const settled = await Promise.all(
+        chunk.map(async (tid) => {
+          const evals = await this.fetchTeamEvaluations(tid).catch(() => [] as TeamEvaluation[]);
+          return [tid, evals] as const;
+        })
+      );
+      for (const [tid, evals] of settled) {
+        out[tid] = evals;
+      }
     }
     return out;
   }
 
   static async fetchTeamEvaluations(teamId: number): Promise<TeamEvaluation[]> {
-    return fastCache.dedupe(`evaluations_${teamId}`, async () => {
-      const { data, error } = await supabase
-        .from('team_evaluations')
-        .select('*, evaluator:profiles!evaluator_id(full_name)')
-        .eq('team_id', teamId)
-        .order('created_at', { ascending: false });
+    return fastCache.dedupe(`eval_${teamId}`, async () => {
+      const res = await apiClient.getJson<{
+        team_id?: number;
+        marks_visible?: boolean;
+        evaluations?: Record<string, unknown>[];
+      }>(`/api/v1/teams/${teamId}/evaluations`);
 
-      if (error) {
-        console.error('Error fetching team evaluations:', error);
-        return [];
+      if (typeof res?.marks_visible === 'boolean') {
+        marksVisibilityCache.set(teamId, res.marks_visible);
       }
 
-      // Check for visibility flag in the returned rows and prime the cache
-      const visRow = (data || []).find((d: any) => (d.phase_name || '').trim() === '__MARKS_VISIBILITY__');
-      if (visRow) {
-        const isVis = !(visRow.total_marks === 0.0 || visRow.remarks === 'HIDDEN');
-        fastCache.set(`marks_vis_${teamId}`, isVis, 25000);
-      } else {
-        fastCache.set(`marks_vis_${teamId}`, true, 25000);
-      }
-
-      return (data || [])
-        .filter((d: any) => {
-          const name = (d.phase_name || '').trim();
-          // Exclude internal system flags like __MARKS_VISIBILITY__
-          if (!name || name.startsWith('__')) return false;
-          return true;
-        })
-        .map((d: any) => {
-          const phase = String(d.phase_name || '');
-          const defaultMax = phase.includes('Phase 1')
-            ? 40
-            : phase.includes('Phase 2')
-              ? 60
-              : phase.includes('Phase 3')
-                ? 100
-                : 50;
-          return {
-            id: d.id,
-            teamId: d.team_id,
-            evaluatorId: d.evaluator_id,
-            evaluatorName: d.evaluator?.full_name,
-            phaseName: d.phase_name,
-            totalMarks: Number(d.total_marks || 0),
-            maxMarks: Number(d.max_marks || defaultMax),
-            memberMarks: d.member_marks || {},
-            rubricScores: d.rubric_scores || null,
-            remarks: d.remarks,
-            createdAt: d.created_at,
-          };
-        });
-    }, 20000);
+      const evals = Array.isArray(res?.evaluations) ? res.evaluations : [];
+      return evals.map((e) => ({
+        id: Number(e.id),
+        teamId: Number(e.team_id ?? teamId),
+        evaluatorId: String(e.evaluator_id ?? ''),
+        phaseName: String(e.phase_name ?? ''),
+        totalMarks: Number(e.total_marks ?? 0),
+        maxMarks: Number(e.max_marks ?? 100),
+        memberMarks:
+          e.member_marks && typeof e.member_marks === 'object'
+            ? (e.member_marks as Record<string, number>)
+            : {},
+        rubricScores:
+          e.rubric_scores && typeof e.rubric_scores === 'object'
+            ? (e.rubric_scores as Record<string, unknown>)
+            : undefined,
+        remarks: e.remarks ? String(e.remarks) : null,
+        createdAt: String(e.created_at ?? new Date().toISOString()),
+      }));
+    });
   }
 
   static async recordTeamEvaluation(data: {
     teamId: number;
+    evaluatorId?: string;
     phaseName: string;
     totalMarks: number;
-    maxMarks?: number;
+    maxMarks: number;
     memberMarks: Record<string, number>;
     remarks?: string;
-    rubricScores?: Record<string, any>;
+    rubricScores?: Record<string, unknown>;
   }): Promise<void> {
-    fastCache.invalidate(`evaluations_${data.teamId}`);
-    const defaultMax = data.phaseName.includes('Phase 1') ? 40 : data.phaseName.includes('Phase 2') ? 60 : data.phaseName.includes('Phase 3') ? 100 : 50;
-
-    const { error: rpcError } = await supabase.rpc('record_team_evaluation', {
-      p_team_id: data.teamId,
-      p_phase_name: data.phaseName,
-      p_total_marks: data.totalMarks,
-      p_max_marks: data.maxMarks || defaultMax,
-      p_member_marks: data.memberMarks,
-      p_remarks: data.remarks || null,
-      p_rubric_scores: data.rubricScores || {},
+    await apiClient.postJson(`/api/v1/teams/${data.teamId}/evaluations`, {
+      phase_name: data.phaseName,
+      total_marks: data.totalMarks,
+      max_marks: data.maxMarks,
+      member_marks: data.memberMarks,
+      remarks: data.remarks?.trim() || null,
+      rubric_scores: data.rubricScores || {},
     });
 
-    if (!rpcError) return;
-
-    if (
-      rpcError.code === 'PGRST202' ||
-      rpcError.code === '42883' ||
-      rpcError.message?.includes('function') ||
-      rpcError.message?.includes('does not exist')
-    ) {
-      const user = (await supabase.auth.getUser()).data.user;
-      if (!user) throw new Error('Not authenticated');
-
-      const { error } = await supabase.from('team_evaluations').insert({
-        team_id: data.teamId,
-        evaluator_id: user.id,
-        phase_name: data.phaseName,
-        total_marks: data.totalMarks,
-        max_marks: data.maxMarks || defaultMax,
-        member_marks: data.memberMarks,
-        remarks: data.remarks || null,
-        rubric_scores: data.rubricScores || {},
-      });
-      if (error) throw error;
-      return;
-    }
-
-    throw rpcError;
+    fastCache.invalidate(`eval_${data.teamId}`);
+    TeamSyncBroadcaster.emit(data.teamId, 'evaluations');
   }
 
   static async setMarksVisibility(teamId: number, isVisible: boolean): Promise<void> {
-    fastCache.invalidate(`evaluations_${teamId}`);
-    const user = (await supabase.auth.getUser()).data.user;
-    if (!user) throw new Error('Not signed in');
-
-    const { data: existing, error: findErr } = await supabase
-      .from('team_evaluations')
-      .select('id')
-      .eq('team_id', teamId)
-      .eq('phase_name', '__MARKS_VISIBILITY__')
-      .maybeSingle();
-
-    if (findErr) throw findErr;
-
-    if (existing) {
-      const { data: updated, error: updateErr } = await supabase
-        .from('team_evaluations')
-        .update({
-          total_marks: isVisible ? 1.0 : 0.0,
-          remarks: isVisible ? 'VISIBLE' : 'HIDDEN',
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', (existing as any).id)
-        .select('id');
-
-      if (updateErr) throw updateErr;
-      if (!updated || updated.length === 0) {
-        throw new Error('Failed to update marks visibility flag.');
-      }
-    } else {
-      const { error: insertErr } = await supabase.from('team_evaluations').insert({
-        team_id: teamId,
-        evaluator_id: user.id,
-        phase_name: '__MARKS_VISIBILITY__',
-        total_marks: isVisible ? 1.0 : 0.0,
-        max_marks: 1.0,
-        remarks: isVisible ? 'VISIBLE' : 'HIDDEN',
-      });
-      if (insertErr) throw insertErr;
-    }
-
-    // QA-001 & QA-015 Fix: Only update cache AFTER database write succeeds
-    fastCache.set(`marks_vis_${teamId}`, isVisible, 25000);
+    await apiClient.patchJson(`/api/v1/teams/${teamId}/evaluations/visibility`, {
+      visible: isVisible,
+    });
+    marksVisibilityCache.set(teamId, isVisible);
+    fastCache.invalidate(`eval_${teamId}`);
+    TeamSyncBroadcaster.emit(teamId, 'evaluations');
   }
 
-  static async setMarksVisibilityForTeams(teamIds: number[], isVisible: boolean): Promise<void> {
+  static async setMarksVisibilityForTeams(
+    teamIds: number[],
+    isVisible: boolean
+  ): Promise<void> {
     if (teamIds.length === 0) return;
-    const user = (await supabase.auth.getUser()).data.user;
-    if (!user) throw new Error('Not signed in');
-
-    const { data: existingRows, error: findErr } = await supabase
-      .from('team_evaluations')
-      .select('id, team_id')
-      .in('team_id', teamIds)
-      .eq('phase_name', '__MARKS_VISIBILITY__');
-
-    if (findErr) throw findErr;
-
-    const existingTeamIds = new Set((existingRows || []).map((r: any) => Number(r.team_id)));
-    const existingIds = (existingRows || []).map((r: any) => r.id);
-
-    if (existingIds.length > 0) {
-      const { error: updErr } = await supabase
-        .from('team_evaluations')
-        .update({
-          total_marks: isVisible ? 1.0 : 0.0,
-          remarks: isVisible ? 'VISIBLE' : 'HIDDEN',
-          updated_at: new Date().toISOString(),
-        })
-        .in('id', existingIds);
-      if (updErr) throw updErr;
-    }
-
-    const missingTeamIds = teamIds.filter((tid) => !existingTeamIds.has(tid));
-    if (missingTeamIds.length > 0) {
-      const { error: insErr } = await supabase.from('team_evaluations').insert(
-        missingTeamIds.map((tid) => ({
-          team_id: tid,
-          evaluator_id: user.id,
-          phase_name: '__MARKS_VISIBILITY__',
-          total_marks: isVisible ? 1.0 : 0.0,
-          max_marks: 1.0,
-          remarks: isVisible ? 'VISIBLE' : 'HIDDEN',
-        }))
+    const uniqueIds = Array.from(new Set(teamIds.filter((id) => id > 0)));
+    const CONCURRENCY = 6;
+    for (let i = 0; i < uniqueIds.length; i += CONCURRENCY) {
+      await Promise.all(
+        uniqueIds.slice(i, i + CONCURRENCY).map((tid) => this.setMarksVisibility(tid, isVisible))
       );
-      if (insErr) throw insErr;
-    }
-
-    for (const tid of teamIds) {
-      fastCache.invalidate(`evaluations_${tid}`);
-      fastCache.set(`marks_vis_${tid}`, isVisible, 25000);
     }
   }
 
   static async fetchMarksVisibility(teamId: number): Promise<boolean> {
-    const cached = fastCache.get<boolean>(`marks_vis_${teamId}`);
-    if (cached !== null) return cached;
+    const cached = marksVisibilityCache.get(teamId);
+    if (typeof cached === 'boolean') return cached;
 
-    return fastCache.dedupe(`marks_vis_${teamId}`, async () => {
-      try {
-        const { data, error } = await supabase
-          .from('team_evaluations')
-          .select('total_marks, remarks')
-          .eq('team_id', teamId)
-          .eq('phase_name', '__MARKS_VISIBILITY__')
-          .maybeSingle();
-
-        if (error || !data) {
-          // QA-015 Fix: Default to HIDDEN (false) when flag row is absent or on read errors
-          return false;
-        }
-
-        // Only return true if explicitly marked VISIBLE
-        return Boolean((data as any).total_marks === 1.0 || (data as any).remarks === 'VISIBLE');
-      } catch (_) {
-        return false;
-      }
-    }, 20000);
-  }
-
-  private static serializeTeamReportsPayload(reports: TeamReportModel[]): Array<{
-    slot: 'primary' | 'supplementary';
-    file_name: string;
-    storage_path: string;
-    file_size_bytes: number;
-    description: string;
-    uploaded_at: string;
-    uploaded_by: string;
-  }> {
-    return reports.map((r) => ({
-      slot: r.slot === 'supplementary' ? 'supplementary' : 'primary',
-      file_name: r.fileName,
-      storage_path: r.storagePath,
-      file_size_bytes: r.fileSizeBytes,
-      description: r.description,
-      uploaded_at: r.uploadedAt,
-      uploaded_by: r.uploadedBy,
-    }));
+    try {
+      const res = await apiClient.getJson<{ marks_visible?: boolean }>(
+        `/api/v1/teams/${teamId}/evaluations`
+      );
+      const visible = Boolean(res?.marks_visible);
+      marksVisibilityCache.set(teamId, visible);
+      return visible;
+    } catch {
+      return false;
+    }
   }
 
   static async uploadTeamReport(params: {
     teamId: number;
-    slot: 'primary' | 'supplementary' | 'tertiary';
     file: File;
+    slot: TeamReportSlot;
     description: string;
+    uploadedBy?: string;
+    onPhase?: (phase: UploadPhase) => void;
   }): Promise<TeamReportModel> {
-    const { teamId, slot, file, description } = params;
-    if (slot !== 'primary' && slot !== 'supplementary') {
-      throw new Error('Invalid report slot.');
+    const uploaded = await StorageService.uploadTeamReportSlot(params);
+    invalidateTeamCaches(params.teamId);
+    TeamSyncBroadcaster.emit(params.teamId, 'team');
+    return uploaded;
+  }
+
+  static async deleteTeamReport(
+    teamId: number,
+    slot: TeamReportSlot
+  ): Promise<void> {
+    const team = await this.fetchTeamById(teamId);
+    const target = team?.reports?.find((r) => r.slot === slot);
+    if (!target?.storagePath) {
+      throw new Error('No uploaded report found for this slot.');
     }
-    const user = (await supabase.auth.getUser()).data.user;
-    if (!user) throw new Error('Not authenticated');
-
-    // QA-007 Fix: Validate report file format and size in the service
-    const validation = StorageService.validateReportFile(file);
-    if (!validation.isValid) {
-      throw new Error(validation.errorMessage || 'Invalid report file format or size.');
-    }
-
-    if (!description.trim()) {
-      throw new Error('Please enter a descriptive note for the report.');
-    }
-
-    // 1. Fetch current reports to detect replacement
-    const { data: teamRow, error: fetchErr } = await supabase
-      .from('teams')
-      .select('reports')
-      .eq('id', teamId)
-      .maybeSingle();
-
-    if (fetchErr) throw fetchErr;
-
-    const currentReports: TeamReportModel[] = Array.isArray(teamRow?.reports)
-      ? teamRow.reports.map((r: any) => ({
-          slot: r.slot || 'primary',
-          fileName: r.file_name || r.fileName || 'report.pdf',
-          storagePath: r.storage_path || r.storagePath || '',
-          fileSizeBytes: Number(r.file_size_bytes || r.fileSizeBytes || 0),
-          description: r.description || '',
-          uploadedAt: r.uploaded_at || r.uploadedAt || new Date().toISOString(),
-          uploadedBy: r.uploaded_by || r.uploadedBy || '',
-        }))
-      : [];
-
-    const oldReport = currentReports.find((r) => r.slot === slot);
-
-    // QA-006 Fix: Upload new binary FIRST before deleting old file or updating DB
-    const baseName = file.name.replace(/\.pdf$/i, '').replace(/[^A-Za-z0-9_-]/g, '_');
-    const safeFileName = `${baseName || 'report'}.pdf`;
-    const storagePath = `reports/team_${teamId}/${slot}_${Date.now()}_${safeFileName}`;
-
-    const { error: uploadErr } = await supabase.storage.from(REPORTS_BUCKET).upload(storagePath, file, {
-      upsert: true,
-      contentType: 'application/pdf',
-    });
-    if (uploadErr) throw uploadErr;
-
-    const newReport: TeamReportModel = {
-      slot,
-      fileName: file.name,
-      storagePath,
-      fileSizeBytes: file.size,
-      description: description.trim(),
-      uploadedAt: new Date().toISOString(),
-      uploadedBy: user.id,
-    };
-
-    const updatedReports = [
-      ...currentReports.filter((r) => r.slot !== slot),
-      newReport,
-    ];
 
     try {
-      const { error: rpcErr } = await supabase.rpc('update_team_reports', {
-        p_team_id: teamId,
-        p_reports: this.serializeTeamReportsPayload(updatedReports),
-      });
-      if (rpcErr) throw rpcErr;
-    } catch (dbErr) {
-      // Rollback: delete newly uploaded file to avoid orphaned storage if DB update failed
-      await supabase.storage.from(REPORTS_BUCKET).remove([storagePath]).catch(() => {});
-      throw dbErr;
-    }
-
-    // QA-006 Fix: Only purge old binary AFTER database update is safely confirmed
-    if (oldReport && oldReport.storagePath && oldReport.storagePath !== storagePath) {
-      try {
-        await supabase.storage.from(REPORTS_BUCKET).remove([oldReport.storagePath]);
-      } catch (e) {
-        console.warn('[TeamService] Warning: Could not purge replaced report binary:', e);
+      await StorageService.deleteQuarantinedObject(REPORTS_BUCKET, target.storagePath);
+    } catch (err) {
+      if (err instanceof ApiError && err.isForbidden) {
+        throw new Error(
+          'Only your assigned mentor or administrator can delete a submitted report; upload a new PDF into this slot to replace it.'
+        );
       }
+      throw err;
     }
 
-    fastCache.invalidate(`team_${teamId}`);
-    fastCache.invalidate(`my_team_${user.id}`);
-    return newReport;
+    invalidateTeamCaches(teamId);
+    TeamSyncBroadcaster.emit(teamId, 'team');
   }
 
-  static async deleteTeamReport(teamId: number, slot: 'primary' | 'supplementary' | 'tertiary'): Promise<void> {
-    const user = (await supabase.auth.getUser()).data.user;
-    if (!user) throw new Error('Not authenticated');
-
-    const { data: teamRow, error: fetchErr } = await supabase
-      .from('teams')
-      .select('reports')
-      .eq('id', teamId)
-      .maybeSingle();
-
-    if (fetchErr) throw fetchErr;
-
-    const currentReports: TeamReportModel[] = Array.isArray(teamRow?.reports)
-      ? teamRow.reports.map((r: any) => ({
-          slot: r.slot || 'primary',
-          fileName: r.file_name || r.fileName || 'report.pdf',
-          storagePath: r.storage_path || r.storagePath || '',
-          fileSizeBytes: Number(r.file_size_bytes || r.fileSizeBytes || 0),
-          description: r.description || '',
-          uploadedAt: r.uploaded_at || r.uploadedAt || new Date().toISOString(),
-          uploadedBy: r.uploaded_by || r.uploadedBy || '',
-        }))
-      : [];
-
-    const target = currentReports.find((r) => r.slot === slot);
-    if (!target) return;
-
-    const updatedReports = currentReports.filter((r) => r.slot !== slot);
-
-    // QA-006 Fix: Update database FIRST via validated RPC before deleting storage binary
-    const { error: rpcErr } = await supabase.rpc('update_team_reports', {
-      p_team_id: teamId,
-      p_reports: this.serializeTeamReportsPayload(updatedReports),
-    });
-    if (rpcErr) throw rpcErr;
-
-    // Only delete storage blob after database record update succeeded
-    if (target.storagePath) {
-      try {
-        await supabase.storage.from(REPORTS_BUCKET).remove([target.storagePath]);
-      } catch (e) {
-        console.warn('[TeamService] Error deleting storage blob for report:', e);
-      }
-    }
-
-    fastCache.invalidate(`team_${teamId}`);
-    fastCache.invalidate(`my_team_${user.id}`);
-  }
-
-  static async getReportSignedUrl(storagePath: string, seconds: number = 120): Promise<string> {
+  static async getReportSignedUrl(storagePath: string, seconds = 300): Promise<string> {
     return StorageService.getReportSignedUrl(storagePath, seconds);
   }
 
-  private static mapTeam(raw: any): TeamModel {
+  private static mapTeam(raw: Record<string, unknown>): TeamModel {
     let reports: TeamReportModel[] = [];
     if (Array.isArray(raw.reports)) {
-      reports = raw.reports.map((r: any) => ({
-        slot: r.slot || 'primary',
-        fileName: r.file_name || r.fileName || 'report.pdf',
-        storagePath: r.storage_path || r.storagePath || '',
-        fileSizeBytes: Number(r.file_size_bytes || r.fileSizeBytes || 0),
-        description: r.description || '',
-        uploadedAt: r.uploaded_at || r.uploadedAt || new Date().toISOString(),
-        uploadedBy: r.uploaded_by || r.uploadedBy || '',
-      }));
+      reports = raw.reports.map((item) => {
+        const r = item as Record<string, unknown>;
+        return {
+          slot: (String(r.slot || 'primary') as TeamReportSlot),
+          fileName: String(r.file_name || r.fileName || 'report.pdf'),
+          storagePath: String(r.storage_path || r.storagePath || ''),
+          fileSizeBytes: Number(r.file_size_bytes || r.fileSizeBytes || 0),
+          description: String(r.description || ''),
+          uploadedAt: String(r.uploaded_at || r.uploadedAt || new Date().toISOString()),
+          uploadedBy: String(r.uploaded_by || r.uploadedBy || ''),
+        };
+      });
     }
 
     return {
-      id: Number(raw.id),
-      teamCode: raw.team_code || '',
-      teamName: raw.team_name || '',
-      projectTitle: raw.project_title || '',
-      projectGist: raw.project_gist || '',
-      abstractText: raw.abstract || raw.project_abstract,
-      objectives: raw.objectives || raw.project_objectives,
-      theme: raw.theme || '',
-      projectCategory: raw.project_category || raw.projectCategory,
-      branch: raw.branch || '',
+      id: Number(raw.id ?? raw.team_id ?? 0),
+      teamCode: String(raw.team_code ?? ''),
+      teamName: String(raw.team_name ?? ''),
+      projectTitle: String(raw.project_title ?? ''),
+      projectGist: String(raw.project_gist ?? ''),
+      abstractText: raw.abstract
+        ? String(raw.abstract)
+        : raw.project_abstract
+          ? String(raw.project_abstract)
+          : undefined,
+      objectives: raw.objectives
+        ? String(raw.objectives)
+        : raw.project_objectives
+          ? String(raw.project_objectives)
+          : undefined,
+      theme: String(raw.theme ?? ''),
+      projectCategory: raw.project_category
+        ? String(raw.project_category)
+        : raw.projectCategory
+          ? String(raw.projectCategory)
+          : undefined,
+      branch: String(raw.branch ?? ''),
       batch: raw.batch != null ? String(raw.batch) : undefined,
       semester: raw.semester != null ? Number(raw.semester) : undefined,
-      isRecruiting: raw.is_recruiting ?? raw.isRecruiting,
-      maxSize: raw.max_size != null ? Number(raw.max_size) : undefined,
-      leaderId: raw.leader_id || '',
-      mentorId: raw.mentor_id,
-      currentProgressPct: Number(raw.current_progress_pct || 0),
+      isRecruiting:
+        raw.is_recruiting !== undefined
+          ? Boolean(raw.is_recruiting)
+          : raw.isRecruiting !== undefined
+            ? Boolean(raw.isRecruiting)
+            : undefined,
+      maxSize:
+        raw.max_size != null
+          ? Number(raw.max_size)
+          : raw.maxSize != null
+            ? Number(raw.maxSize)
+            : undefined,
+      leaderId: String(raw.leader_id ?? ''),
+      mentorId: raw.mentor_id ? String(raw.mentor_id) : null,
+      currentProgressPct: Number(raw.current_progress_pct ?? 0),
       reports,
-      createdAt: raw.created_at,
-      updatedAt: raw.updated_at,
+      createdAt: raw.created_at ? String(raw.created_at) : undefined,
+      updatedAt: raw.updated_at ? String(raw.updated_at) : undefined,
     };
   }
 }

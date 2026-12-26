@@ -34,8 +34,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useBootstrap } from '../../context/BootstrapContext';
 import { useToast } from '../../context/ToastContext';
 import { ThemeToggle } from '../../components/common/ThemeToggle';
+import { NoSearchResultsView, SkeletonDashboard } from '../../components/common/StateViews';
+import { RollNumber, SearchExpandBar } from '../../components/common/MotionPrimitives';
 import { AdminService } from '../../services/admin.service';
 import {
   AdminFilterState,
@@ -201,6 +204,7 @@ const MentorDropContainer: React.FC<MentorDropContainerProps> = ({
 
 export const AdminPortalScreen: React.FC = () => {
   const { profile, signOut } = useAuth();
+  const { bootstrap, isFeatureEnabled } = useBootstrap();
   const { showToast } = useToast();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('mentors_hub');
@@ -422,140 +426,195 @@ export const AdminPortalScreen: React.FC = () => {
     filter.statusFilter !== 'all' ||
     Boolean(searchQuery.trim());
 
-  const TABS: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
-    { id: 'mentors_hub', label: 'Mentors Hub', icon: <UserCheck className="w-3.5 h-3.5" /> },
-    { id: 'all_teams', label: 'All Teams', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
-    { id: 'phases_rubrics', label: 'Phases & Rubrics', icon: <Sliders className="w-3.5 h-3.5" /> },
-    { id: 'policy_rules', label: 'Policy Rules', icon: <ShieldCheck className="w-3.5 h-3.5" /> },
-    { id: 'idea_clusters', label: 'Idea Clusters', icon: <Layers className="w-3.5 h-3.5" /> },
+  const clusteringEnabled = isFeatureEnabled('idea_clustering', true);
+  const bulkExportEnabled = isFeatureEnabled('bulk_export', true);
+
+  const TABS: Array<{ id: AdminTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
+    { id: 'mentors_hub', label: 'Mentors hub', shortLabel: 'Mentors', icon: <UserCheck className="w-4 h-4" strokeWidth={1.6} /> },
+    { id: 'all_teams', label: 'All teams', shortLabel: 'Teams', icon: <LayoutGrid className="w-4 h-4" strokeWidth={1.6} /> },
+    { id: 'phases_rubrics', label: 'Phases & rubrics', shortLabel: 'Rubrics', icon: <Sliders className="w-4 h-4" strokeWidth={1.6} /> },
+    { id: 'policy_rules', label: 'Policy rules', shortLabel: 'Policy', icon: <ShieldCheck className="w-4 h-4" strokeWidth={1.6} /> },
+    ...(clusteringEnabled
+      ? [{ id: 'idea_clusters' as AdminTab, label: 'Idea clusters', shortLabel: 'Clusters', icon: <Layers className="w-4 h-4" strokeWidth={1.6} /> }]
+      : []),
   ];
 
+  const searchCandidates = useMemo(
+    () =>
+      overview.rows.flatMap((r) => [r.teamName, r.teamCode, r.mentorName || ''].filter(Boolean) as string[]),
+    [overview.rows]
+  );
+
   return (
-    <div className="min-h-screen p-4 sm:p-6">
-      <div className="max-w-[1440px] mx-auto space-y-4">
-        {/* Top Institutional Header */}
-        <header className="surface-card px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <img
-              src="/images/trackment_logo.png"
-              alt="TrackMent"
-              className="w-9 h-9 rounded-xl object-cover shrink-0"
-            />
-            <div className="min-w-0">
-              <div className="text-sm font-extrabold text-[#102F48] dark:text-[#E7F0F7] flex items-center gap-2 flex-wrap">
-                <span>TrackMent College Admin Portal</span>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#EFEDF8] text-[#6D65A5] border border-[#CFCAE8]">
-                  <Shield className="w-3 h-3" />
-                  ADMIN
+    <div className="min-h-[100dvh] bg-[var(--surface-canvas)] text-[var(--text-primary)] md:grid md:grid-cols-[240px_minmax(0,1fr)]">
+      {/* Desktop 240px Sticky Admin Sidebar */}
+      <aside className="hidden md:flex w-[240px] h-[100dvh] sticky top-0 border-r border-[var(--border-subtle)] bg-[var(--surface-nav)] flex-col z-40">
+        <div className="h-14 px-4 border-b border-[var(--border-subtle)] flex items-center gap-2.5 shrink-0">
+          <img
+            src={bootstrap.branding.logoUrl || '/images/trackment_logo.png'}
+            alt={bootstrap.name || 'TrackMent'}
+            onError={(e) => {
+              e.currentTarget.src = '/images/trackment_logo.png';
+            }}
+            className="w-8 h-8 rounded-[8px] object-cover border border-[var(--border-subtle)] shrink-0"
+          />
+          <div className="min-w-0">
+            <div className="text-[13.5px] font-medium text-[var(--text-primary)] truncate leading-none">
+              {bootstrap.name || 'TrackMent'}
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)] mt-1 truncate leading-none">
+              Admin console
+            </div>
+          </div>
+        </div>
+
+        <nav aria-label="Admin workspace sections" className="flex-1 overflow-y-auto px-2.5 py-3 space-y-1">
+          {TABS.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`w-full min-h-[38px] px-2.5 rounded-[8px] flex items-center gap-2.5 text-left text-[13px] transition-colors border ${
+                  active
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium border-[var(--border-subtle)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] border-transparent'
+                }`}
+              >
+                <span className={active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}>
+                  {tab.icon}
                 </span>
-              </div>
-              <div className="text-xs text-[#48647D] dark:text-[#A9BDD0] truncate">
-                {profile?.email || 'Institutional Administrator'}
-              </div>
+                <span className="truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-3 border-t border-[var(--border-subtle)] bg-[var(--surface-elevated)] space-y-2">
+          <div className="text-[11.5px] text-[var(--text-secondary)] truncate">
+            {profile?.email || 'Institutional administrator'}
+          </div>
+          <button
+            type="button"
+            onClick={() => signOut()}
+            className="btn btn-sm w-full justify-center text-[var(--status-danger-text)]"
+          >
+            <LogOut className="w-3.5 h-3.5" strokeWidth={1.6} />
+            <span>Sign out</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Workspace */}
+      <div className="min-w-0 flex flex-col min-h-[100dvh]">
+        <header className="h-14 border-b border-[var(--border-subtle)] bg-[var(--surface-nav)]/95 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-30">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={bootstrap.branding.logoUrl || '/images/trackment_logo.png'}
+              alt={bootstrap.name || 'TrackMent'}
+              className="w-7 h-7 rounded-[6px] object-cover border border-[var(--border-subtle)] md:hidden shrink-0"
+            />
+            <div className="text-sm font-medium text-[var(--text-primary)] flex items-center gap-2 truncate">
+              <span className="truncate">{bootstrap.name} admin portal</span>
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[11px] font-medium bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--border-subtle)]">
+                <Shield className="w-3 h-3" strokeWidth={1.6} />
+                Admin
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setIsReminderOpen(true)}
-              className="h-9 px-3 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] hover:bg-amber-100 text-[#997027] text-xs font-semibold inline-flex items-center gap-1.5"
+              className="btn btn-sm bg-[var(--status-pending-bg)] text-[var(--status-pending-text)]"
             >
-              <Bell className="w-3.5 h-3.5" />
-              <span>Remind Mentors</span>
+              <Bell className="w-3.5 h-3.5" strokeWidth={1.6} />
+              <span className="hidden sm:inline">Remind mentors</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsAuditLogOpen(true)}
-              className="h-9 px-3 rounded-lg border border-[#DDD9F2] bg-[#F3F2FA] hover:bg-[#E9E6F7] text-[#6D65A5] text-xs font-semibold inline-flex items-center gap-1.5"
+              className="btn btn-sm"
             >
-              <History className="w-3.5 h-3.5" />
-              <span>Activity Log</span>
+              <History className="w-3.5 h-3.5 text-[var(--text-muted)]" strokeWidth={1.6} />
+              <span className="hidden sm:inline">Activity log</span>
             </button>
 
-            <ThemeToggle />
+            <ThemeToggle compact />
 
             <button
               type="button"
               onClick={() => signOut()}
-              className="h-9 px-3.5 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-[#102F48] inline-flex items-center gap-1.5"
+              className="md:hidden btn btn-sm"
+              aria-label="Sign out"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
+              <LogOut className="w-3.5 h-3.5" strokeWidth={1.6} />
             </button>
           </div>
         </header>
 
+        <div className="max-w-[1440px] w-full mx-auto p-4 sm:p-6 pb-[88px] md:pb-8 space-y-4">
         {/* Action & Search Strip */}
-        <div className="surface-card p-3.5 space-y-3">
+        <div className="surface-card rounded-[14px] p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="relative flex-1 min-w-[240px] max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search teams, mentors, students, USNs, emails, themes..."
-                className="w-full h-9 pl-9 pr-8 rounded-lg border border-[#D6E4EE] bg-slate-50/70 focus:bg-white text-xs text-[#0A2540] outline-none focus:border-[#0B4D88]"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+            <SearchExpandBar
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Search teams, mentors, students, IDs, emails, themes..."
+            />
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleQuickExcel}
-                disabled={filteredAndSortedRows.length === 0}
-                className="h-9 px-3 rounded-lg bg-[#107C41] hover:bg-[#0C6132] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>.xlsx</span>
-              </button>
+              {bulkExportEnabled && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleQuickExcel}
+                    disabled={filteredAndSortedRows.length === 0}
+                    className="btn btn-sm bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed-text)] disabled:opacity-50"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" strokeWidth={1.6} />
+                    <span>.xlsx</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={handleQuickCsv}
-                disabled={filteredAndSortedRows.length === 0}
-                className="h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-[#0B4D88] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>.csv</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={handleQuickCsv}
+                    disabled={filteredAndSortedRows.length === 0}
+                    className="btn btn-sm text-[var(--accent)] disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" strokeWidth={1.6} />
+                    <span>.csv</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsCustomExportOpen(true)}
+                    className="btn btn-sm"
+                  >
+                    <FolderArchive className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.6} />
+                    <span>Custom marks sheet</span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
                 onClick={() => setIsBulkImportOpen(true)}
-                className="h-9 px-3 rounded-lg border border-[#93C5FD] bg-[#EFF6FF] hover:bg-blue-100 text-[#0B4D88] text-xs font-semibold inline-flex items-center gap-1.5"
+                className="btn btn-sm bg-[var(--accent-soft)] text-[var(--accent)]"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Bulk Import</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsCustomExportOpen(true)}
-                className="h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-[#0A2540] text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <FolderArchive className="w-3.5 h-3.5 text-[#328F81]" />
-                <span>Custom Marks Sheet</span>
+                <Upload className="w-3.5 h-3.5" strokeWidth={1.6} />
+                <span>Bulk import</span>
               </button>
 
               <button
                 type="button"
                 onClick={loadAdminData}
-                className="h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 inline-flex items-center gap-1.5"
+                className="btn btn-sm"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.6} />
                 <span>Refresh</span>
               </button>
             </div>
@@ -723,79 +782,66 @@ export const AdminPortalScreen: React.FC = () => {
 
         {/* KPI Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          <div className="surface-card p-3.5">
-            <div className="text-[11px] font-bold uppercase text-slate-400">Mentors</div>
-            <div className="mt-1 text-2xl font-bold font-mono text-[#0A2540] dark:text-[#E7F0F7]">
-              {overview.summary.totalMentors || mentors.length}
-            </div>
+          <div className="surface-card rounded-[12px] p-3.5">
+            <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">Mentors</div>
+            <RollNumber
+              value={overview.summary.totalMentors || mentors.length}
+              className="mt-1 block text-2xl font-medium font-mono text-[var(--text-primary)] tabular-nums"
+            />
           </div>
-          <div className="surface-card p-3.5">
-            <div className="text-[11px] font-bold uppercase text-slate-400">Matching Teams</div>
-            <div className="mt-1 text-2xl font-bold font-mono text-[#0B4D88]">
-              {filteredAndSortedRows.length}
+          <div className="surface-card rounded-[12px] p-3.5">
+            <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+              Matching teams
             </div>
+            <RollNumber
+              value={filteredAndSortedRows.length}
+              className="mt-1 block text-2xl font-medium font-mono text-[var(--accent)] tabular-nums"
+            />
           </div>
-          <div className="surface-card p-3.5">
-            <div className="text-[11px] font-bold uppercase text-slate-400">Unassigned</div>
-            <div className="mt-1 text-2xl font-bold font-mono text-[#B34F5C]">
-              {unassignedTeams.length}
-            </div>
+          <div className="surface-card rounded-[12px] p-3.5">
+            <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">Unassigned</div>
+            <RollNumber
+              value={unassignedTeams.length}
+              className="mt-1 block text-2xl font-medium font-mono text-[var(--status-danger-text)] tabular-nums"
+            />
           </div>
-          <div className="surface-card p-3.5">
-            <div className="text-[11px] font-bold uppercase text-slate-400">Missing P1</div>
-            <div className="mt-1 text-2xl font-bold font-mono text-[#A67827]">
+          <div className="surface-card rounded-[12px] p-3.5">
+            <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">Missing P1</div>
+            <div className="mt-1 text-2xl font-medium font-mono text-[var(--status-pending-text)] tabular-nums">
               {overview.summary.missingPhase1}
             </div>
           </div>
-          <div className="surface-card p-3.5">
-            <div className="text-[11px] font-bold uppercase text-slate-400">Missing P2</div>
-            <div className="mt-1 text-2xl font-bold font-mono text-[#A67827]">
+          <div className="surface-card rounded-[12px] p-3.5">
+            <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">Missing P2</div>
+            <div className="mt-1 text-2xl font-medium font-mono text-[var(--status-pending-text)] tabular-nums">
               {overview.summary.missingPhase2}
             </div>
           </div>
-          <div className="surface-card p-3.5">
-            <div className="text-[11px] font-bold uppercase text-slate-400">Missing P3</div>
-            <div className="mt-1 text-2xl font-bold font-mono text-[#A67827]">
+          <div className="surface-card rounded-[12px] p-3.5">
+            <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">Missing P3</div>
+            <div className="mt-1 text-2xl font-medium font-mono text-[var(--status-pending-text)] tabular-nums">
               {overview.summary.missingPhase3}
             </div>
           </div>
         </div>
 
         {errorMsg && (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
+          <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--status-danger-bg)] px-4 py-3 text-xs text-[var(--status-danger-text)] flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" strokeWidth={1.6} />
             <span>{errorMsg}</span>
           </div>
         )}
 
-        {/* Navigation Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {TABS.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`h-9 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors border ${
-                  active
-                    ? 'bg-[#0B4D88] text-white border-[#0B4D88] shadow-xs'
-                    : 'bg-white text-[#102F48] border-[#D6E4EE] hover:bg-slate-50'
-                }`}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
         {/* Active Tab Workspace */}
         {loading && overview.rows.length === 0 ? (
-          <div className="surface-card py-16 text-center text-slate-500">
-            <Loader2 className="w-7 h-7 animate-spin mx-auto mb-2 text-[#0B4D88]" />
-            <p className="text-xs font-semibold">Loading institutional admin workspace...</p>
-          </div>
+          <SkeletonDashboard />
+        ) : filteredAndSortedRows.length === 0 && searchQuery.trim() ? (
+          <NoSearchResultsView
+            query={searchQuery}
+            candidates={searchCandidates}
+            onApplySuggestion={(s) => setSearchQuery(s)}
+            onReset={() => setSearchQuery('')}
+          />
         ) : activeTab === 'mentors_hub' ? (
           <DndContext
             sensors={sensors}
@@ -976,6 +1022,32 @@ export const AdminPortalScreen: React.FC = () => {
         mentors={mentors}
         projectGroups={projectGroups}
       />
+
+      {/* Mobile Fixed 5-Tab Navigation Bar (<768px) */}
+        <nav
+          aria-label="Admin mobile navigation"
+          className="md:hidden fixed bottom-0 left-0 right-0 flex items-center justify-around px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-[var(--surface-nav)]/95 border-t border-[var(--border-subtle)] backdrop-blur-md z-40"
+        >
+          {TABS.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`min-h-[44px] min-w-[56px] flex flex-col items-center justify-center gap-0.5 px-2 py-1 rounded-[8px] text-[10.5px] font-medium transition-colors active:scale-[0.97] ${
+                  active
+                    ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.shortLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
     </div>
   );
 };

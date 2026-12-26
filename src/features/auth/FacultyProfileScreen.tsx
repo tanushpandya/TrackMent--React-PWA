@@ -4,6 +4,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { AuthService } from '../../services/auth.service';
 import { AppCard } from '../../components/common/AppCard';
+import { ProgressButton } from '../../components/common/MotionPrimitives';
+import { ErrorStateView } from '../../components/common/StateViews';
 import { formatUserError } from '../../utils/errorSanitizer';
 
 const DEPARTMENTS = [
@@ -105,19 +107,12 @@ export const FacultyProfileScreen: React.FC = () => {
         subtitle="Register your academic department and institutional faculty code to access the Faculty Portal."
       >
         {errorMsg && (
-          <div
-            style={{
-              padding: '12px 14px',
-              borderRadius: 12,
-              background: '#FBECEB',
-              border: '1px solid rgba(179, 79, 92, 0.4)',
-              color: '#B34F5C',
-              fontSize: 13,
-              fontWeight: 650,
-              marginBottom: 20,
-            }}
-          >
-            {errorMsg}
+          <div className="mb-5 error-shake">
+            <ErrorStateView
+              title="Unable to verify faculty profile"
+              message={errorMsg}
+              cause="user"
+            />
           </div>
         )}
 
@@ -185,11 +180,11 @@ export const FacultyProfileScreen: React.FC = () => {
               />
               <span className="text-slate-700 leading-relaxed">
                 I have read and accept the{' '}
-                <Link to="/privacy" className="text-[#1D63ED] font-semibold hover:underline">
+                <Link to="/privacy" className="text-[var(--accent)] font-medium hover:underline">
                   Privacy Policy
                 </Link>{' '}
                 and{' '}
-                <Link to="/terms" className="text-[#1D63ED] font-semibold hover:underline">
+                <Link to="/terms" className="text-[var(--accent)] font-medium hover:underline">
                   Terms of Service
                 </Link>
                 . *
@@ -207,17 +202,16 @@ export const FacultyProfileScreen: React.FC = () => {
           </div>
 
           <div style={{ marginTop: 24, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-            <Link to="/profile/student" className="text-xs font-semibold text-[#1D63ED] hover:underline">
-              Are you a student? Switch to Student Onboarding →
+            <Link to="/profile/student" className="text-xs font-medium text-[var(--accent)] hover:underline">
+              Are you a student? Switch to Student Onboarding
             </Link>
-            <button
+            <ProgressButton
               type="submit"
-              disabled={loading}
-              className="btn btn-primary"
-              style={{ padding: '12px 24px' }}
-            >
-              {loading ? 'Verifying...' : 'Complete Verification & Open Portal ↗'}
-            </button>
+              busy={loading}
+              progressLabel="Verifying..."
+              idleContent={<span>Complete verification and open portal</span>}
+              className="btn btn-primary h-11 px-5 text-[13.5px]"
+            />
           </div>
         </form>
       </AppCard>

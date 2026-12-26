@@ -78,6 +78,23 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
+  // 2b. Authenticated user without active institution membership
+  if (status === 'needsInstitution') {
+    if (location.pathname !== '/onboarding/institution') {
+      return <Navigate to="/onboarding/institution" replace />;
+    }
+    return <>{children}</>;
+  }
+
+  // Redirect away from institution onboarding once membership exists
+  if (location.pathname === '/onboarding/institution') {
+    if (status === 'newUser') {
+      const detected = AuthService.detectEmailRole(user.email);
+      return <Navigate to={detected === 'MENTOR' ? '/profile/faculty' : '/profile/student'} replace />;
+    }
+    return <Navigate to="/dashboard" replace />;
+  }
+
   // 3. New user without profile row
   if (status === 'newUser') {
     const detected = AuthService.detectEmailRole(user.email);

@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useTeam } from '../../context/TeamContext';
 import { LedgerService } from '../../services/ledger.service';
-import { supabase } from '../../services/supabase';
+import { useTeamSyncSubscription } from '../../hooks/useTeamSync';
 import { AttendanceRecord, MeetingLedgerEntry } from '../../types';
 
 export const StudentLedgerScreen: React.FC = () => {
@@ -48,21 +48,9 @@ export const StudentLedgerScreen: React.FC = () => {
 
   useEffect(() => {
     loadLedger();
+  }, [loadLedger]);
 
-    if (!team) return;
-    const ch1 = supabase
-      .channel(`realtime:student_ledger_${team.id}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'meeting_ledger', filter: `team_id=eq.${team.id}` },
-        () => loadLedger()
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(ch1);
-    };
-  }, [team, loadLedger]);
+  useTeamSyncSubscription(team?.id, ['ledger'], loadLedger);
 
   const toggleExpanded = (id: string) => {
     setExpandedIds((prev) => {

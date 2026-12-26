@@ -5,67 +5,134 @@ interface StatusPillProps {
   size?: 'sm' | 'md';
 }
 
-const CONFIRMED_STATES = new Set([
-  'CONFIRMED',
-  'ACCEPTED',
-  'VERIFIED',
-  'COMPLETED',
-  'ON TRACK',
-  'PRESENT',
-  'ACTIVE',
-]);
-const PENDING_STATES = new Set([
-  'PENDING',
-  'REQUESTED',
-  'REVIEW',
-  'IN PROGRESS',
-  'UPCOMING',
-  'WARNING',
-]);
-const DANGER_STATES = new Set([
-  'REJECTED',
-  'CANCELLED',
-  'DANGER',
-  'NEEDS UPDATES',
-  'ABSENT',
-  'SUMMONS',
-  'RED FLAG',
-]);
-const LEAD_STATES = new Set(['LEAD', 'TEAM_LEAD', 'TEAM LEAD']);
-const MENTOR_STATES = new Set(['MENTOR', 'FACULTY']);
-const ADMIN_STATES = new Set(['ADMIN', 'CLUSTER']);
-const STUDENT_STATES = new Set(['STUDENT', 'MEMBER']);
+const STATUS_STYLES: Record<
+  string,
+  { bg: string; text: string; label: string; dotColor?: string }
+> = {
+  CONFIRMED: {
+    bg: 'var(--status-confirmed-bg)',
+    text: 'var(--status-confirmed-text)',
+    label: 'Confirmed',
+    dotColor: 'var(--status-confirmed-text)',
+  },
+  COMPLETED: {
+    bg: 'var(--status-confirmed-bg)',
+    text: 'var(--status-confirmed-text)',
+    label: 'Completed',
+    dotColor: 'var(--status-confirmed-text)',
+  },
+  ACCEPTED: {
+    bg: 'var(--status-confirmed-bg)',
+    text: 'var(--status-confirmed-text)',
+    label: 'Accepted',
+    dotColor: 'var(--status-confirmed-text)',
+  },
+  APPROVED: {
+    bg: 'var(--status-confirmed-bg)',
+    text: 'var(--status-confirmed-text)',
+    label: 'Approved',
+    dotColor: 'var(--status-confirmed-text)',
+  },
+  VERIFIED: {
+    bg: 'var(--status-confirmed-bg)',
+    text: 'var(--status-confirmed-text)',
+    label: 'Verified',
+    dotColor: 'var(--status-confirmed-text)',
+  },
+  PENDING: {
+    bg: 'var(--status-pending-bg)',
+    text: 'var(--status-pending-text)',
+    label: 'Pending',
+    dotColor: 'var(--status-pending-text)',
+  },
+  REQUESTED: {
+    bg: 'var(--status-pending-bg)',
+    text: 'var(--status-pending-text)',
+    label: 'Requested',
+    dotColor: 'var(--status-pending-text)',
+  },
+  RESCHEDULED: {
+    bg: 'var(--status-pending-bg)',
+    text: 'var(--status-pending-text)',
+    label: 'Rescheduled',
+    dotColor: 'var(--status-pending-text)',
+  },
+  TEAM_LEAD: {
+    bg: 'var(--status-pending-bg)',
+    text: 'var(--status-pending-text)',
+    label: 'Team Lead',
+    dotColor: 'var(--status-pending-text)',
+  },
+  IN_MEETING: {
+    bg: 'var(--accent-soft)',
+    text: 'var(--accent)',
+    label: 'In meeting',
+    dotColor: 'var(--accent)',
+  },
+  MENTOR: {
+    bg: 'var(--accent-soft)',
+    text: 'var(--accent)',
+    label: 'Mentor',
+    dotColor: 'var(--accent)',
+  },
+  ADMIN: {
+    bg: 'var(--accent-soft)',
+    text: 'var(--accent)',
+    label: 'Admin',
+    dotColor: 'var(--accent)',
+  },
+  STUDENT: {
+    bg: 'var(--surface-subtle)',
+    text: 'var(--text-secondary)',
+    label: 'Student',
+    dotColor: 'var(--text-muted)',
+  },
+  REJECTED: {
+    bg: 'var(--status-danger-bg)',
+    text: 'var(--status-danger-text)',
+    label: 'Rejected',
+    dotColor: 'var(--status-danger-text)',
+  },
+  CANCELLED: {
+    bg: 'var(--surface-subtle)',
+    text: 'var(--text-muted)',
+    label: 'Cancelled',
+  },
+  EXPIRED: {
+    bg: 'var(--surface-subtle)',
+    text: 'var(--text-muted)',
+    label: 'Expired',
+  },
+  SOFT_DELETED: {
+    bg: 'var(--status-danger-bg)',
+    text: 'var(--status-danger-text)',
+    label: 'Removed',
+  },
+};
 
 export const StatusPill: React.FC<StatusPillProps> = ({ status, size = 'sm' }) => {
-  const norm = (status || '').toUpperCase().trim();
-
-  let toneClasses =
-    'bg-[#EAF3FA] text-[#0B4D88] border-[#B9D4EA] dark:bg-[#152E47] dark:text-[#72B6F0] dark:border-[#2B4B6E]';
-
-  if (CONFIRMED_STATES.has(norm) || STUDENT_STATES.has(norm)) {
-    toneClasses =
-      'bg-[#E3F3F0] text-[#226B60] border-[#A9DAD2] dark:bg-[#13312E] dark:text-[#65D0BF] dark:border-[#245A54]';
-  } else if (PENDING_STATES.has(norm) || LEAD_STATES.has(norm)) {
-    toneClasses =
-      'bg-[#F6EFE2] text-[#A67827] border-[#E5CE9F] dark:bg-[#2E2516] dark:text-[#E5B967] dark:border-[#5B4726]';
-  } else if (DANGER_STATES.has(norm)) {
-    toneClasses =
-      'bg-[#FBECEB] text-[#B34F5C] border-[#EABEC3] dark:bg-[#361C22] dark:text-[#F08A95] dark:border-[#632E39]';
-  } else if (ADMIN_STATES.has(norm)) {
-    toneClasses =
-      'bg-[#EFEDF8] text-[#6D65A5] border-[#CFCAE8] dark:bg-[#242042] dark:text-[#B4AEE8] dark:border-[#443C78]';
-  } else if (MENTOR_STATES.has(norm)) {
-    toneClasses =
-      'bg-[#E5EFF8] text-[#0B4D88] border-[#B9D4EA] dark:bg-[#152E47] dark:text-[#72B6F0] dark:border-[#2B4B6E]';
-  }
+  const key = String(status || '').trim().toUpperCase();
+  const cfg = STATUS_STYLES[key] || {
+    bg: 'var(--surface-subtle)',
+    text: 'var(--text-secondary)',
+    label: status || 'Unknown',
+  };
 
   return (
     <span
-      className={`inline-flex items-center font-bold tracking-wide uppercase font-mono rounded-full border ${
-        size === 'sm' ? 'px-2.5 py-0.5 text-[10px]' : 'px-3 py-1 text-xs'
-      } ${toneClasses}`}
+      className={`inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] font-medium leading-none whitespace-nowrap ${
+        size === 'md' ? 'px-2.5 py-1 text-[12px]' : 'px-2 py-0.5 text-[11.5px]'
+      }`}
+      style={{ backgroundColor: cfg.bg, color: cfg.text }}
     >
-      {norm}
+      {cfg.dotColor && (
+        <span
+          aria-hidden="true"
+          className="w-1.5 h-1.5 rounded-full shrink-0"
+          style={{ backgroundColor: cfg.dotColor }}
+        />
+      )}
+      <span>{cfg.label}</span>
     </span>
   );
 };

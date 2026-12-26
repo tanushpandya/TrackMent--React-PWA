@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { useBootstrap } from '../../context/BootstrapContext';
 import { useToast } from '../../context/ToastContext';
 import { AuthService } from '../../services/auth.service';
 import { AppCard } from '../../components/common/AppCard';
+import { ProgressButton, TactileSwitch } from '../../components/common/MotionPrimitives';
+import { PermissionDeniedNotice } from '../../components/common/StateViews';
 import { parseStudentEmail } from '../../utils/emailRole';
 import { formatUserError } from '../../utils/errorSanitizer';
 import { BrowserNotificationService } from '../../utils/notifications';
+import { getAcademicTermLabel, matchesStudentId } from '../../types/institution';
 
 const BRANCHES = [
   'CSE',
@@ -24,15 +28,21 @@ const BRANCHES = [
   'CY',
 ];
 const SECTIONS = ['A', 'B', 'C', 'D', 'E', 'F'];
-const SEMESTERS = [1, 2, 3, 4, 5, 6, 7, 8];
-const USN_PATTERN = /^(1R[VZ]|RVCE)\d{2}[A-Z]{2,4}\d{3}$/;
 
 export const StudentProfileScreen: React.FC = () => {
   const { user, profile, refreshProfile } = useAuth();
+  const { bootstrap } = useBootstrap();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
   const emailInfo = parseStudentEmail(user?.email);
+  const supportsRvcePrefixes =
+    bootstrap.slug === 'rvce' || bootstrap.studentIdRegex.includes('1R');
+  const termLabel = getAcademicTermLabel(bootstrap.academicTermType);
+  const availableTerms = Array.from(
+    { length: Math.max(1, bootstrap.maxTerms || 8) },
+    (_, i) => i + 1
+  );
 
   const [fullName, setFullName] = useState(
     profile?.fullName ||
@@ -64,6 +74,18 @@ export const StudentProfileScreen: React.FC = () => {
   const [browserAlertsOptIn, setBrowserAlertsOptIn] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [usnTouched, setUsnTouched] = useState(false);
+  const [notifPermissionDenied, setNotifPermissionDenied] = useState(false);
+
+  const cleanUsnDraft = usn.trim().toUpperCase();
+  const usnInlineError = (() => {
+    if (!usnTouched) return null;
+    if (!cleanUsnDraft) return `Enter your ${bootstrap.studentIdLabel}.`;
+    if (!matchesStudentId(bootstrap.studentIdRegex, cleanUsnDraft)) {
+      return `Format does not match ${bootstrap.name} (${bootstrap.studentIdLabel}).`;
+    }
+    return null;
+  })();
 
   const handleUsnFormatChange = (fmt: '1RV' | 'RVCE') => {
     setUsnFormat(fmt);
@@ -107,17 +129,16 @@ export const StudentProfileScreen: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setUsnTouched(true);
     const cleanUsn = usn.trim().toUpperCase();
 
     if (!cleanUsn) {
-      setErrorMsg('USN is required.');
+      setErrorMsg(`${bootstrap.studentIdLabel} is required.`);
       return;
     }
 
-    if (!USN_PATTERN.test(cleanUsn)) {
-      setErrorMsg(
-        'Invalid USN format. Must follow standard VTU/RVCE format (e.g. 1RV22CS045 or RVCE22CS045).'
-      );
+    if (!matchesStudentId(bootstrap.studentIdRegex, cleanUsn)) {
+      setErrorMsg(`Invalid ${bootstrap.studentIdLabel} format for ${bootstrap.name}.`);
       return;
     }
 
@@ -126,7 +147,9 @@ export const StudentProfileScreen: React.FC = () => {
       return;
     }
     if (!ageVerified) {
-      setErrorMsg('Please confirm that you are 18+ or have parent/guardian authorization as an enrolled RVCE student.');
+      setErrorMsg(
+        `Please confirm that you are 18+ or have parent/guardian authorization as an enrolled ${bootstrap.name} student.`
+      );
       return;
     }
 
@@ -134,7 +157,10 @@ export const StudentProfileScreen: React.FC = () => {
     setErrorMsg(null);
     try {
       if (browserAlertsOptIn) {
-        await BrowserNotificationService.requestPermission();
+        const perm = await BrowserNotificationService.requestPermission();
+        if (perm === 'denied') {
+          setNotifPermissionDenied(true);
+        }
       }
       if (profile) {
         await AuthService.saveProfile({
@@ -192,16 +218,9 @@ export const StudentProfileScreen: React.FC = () => {
       >
         {errorMsg && (
           <div
-            style={{
-              padding: '12px 14px',
-              borderRadius: 12,
-              background: '#FBECEB',
-              border: '1px solid rgba(179, 79, 92, 0.4)',
-              color: '#B34F5C',
-              fontSize: 13,
-              fontWeight: 650,
-              marginBottom: 20,
-            }}
+            key={errorMsg}
+            role="alert"
+            className="error-shake rounded-[10px] p-3.5 text-[13px] mb-5 bg-[var(--status-danger-bg)] text-[var(--status-danger-text)] border border-[var(--border-subtle)]"
           >
             {errorMsg}
           </div>
@@ -232,39 +251,60 @@ export const StudentProfileScreen: React.FC = () => {
           >
             <div className="form-group">
               <label className="form-label" htmlFor="usn">
-                USN (University Seat Number)
+                {bootstrap.studentIdLabel}
               </label>
-              <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-                {(['1RV', 'RVCE'] as const).map((fmt) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    onClick={() => handleUsnFormatChange(fmt)}
-                    style={{
-                      padding: '4px 10px',
-                      borderRadius: 99,
-                      border: usnFormat === fmt ? '1px solid #1D63ED' : '1px solid #D5E8EF',
-                      background: usnFormat === fmt ? '#EFF6FF' : '#FFFFFF',
-                      color: usnFormat === fmt ? '#1D63ED' : '#5E788C',
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {fmt === '1RV' ? '1RV... (VTU)' : 'RVCE...'}
-                  </button>
-                ))}
-              </div>
+              {supportsRvcePrefixes && (
+                <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+                  {(['1RV', 'RVCE'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => handleUsnFormatChange(fmt)}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        border: usnFormat === fmt ? '1px solid var(--accent)' : '1px solid var(--border-subtle)',
+                        background: usnFormat === fmt ? 'var(--surface-subtle)' : 'var(--surface-elevated)',
+                        color: usnFormat === fmt ? 'var(--accent)' : 'var(--text-secondary)',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {fmt === '1RV' ? '1RV... (VTU)' : 'RVCE...'}
+                    </button>
+                  ))}
+                </div>
+              )}
               <input
                 id="usn"
                 type="text"
                 required
                 value={usn}
                 onChange={(e) => setUsn(e.target.value.toUpperCase())}
-                className="form-input"
-                placeholder={usnFormat === 'RVCE' ? 'RVCE22CS045' : '1RV22CS045'}
+                onBlur={() => setUsnTouched(true)}
+                aria-invalid={Boolean(usnInlineError)}
+                className="form-input font-mono"
+                style={{
+                  borderColor: usnInlineError ? 'var(--status-danger-text)' : undefined,
+                }}
+                placeholder={
+                  supportsRvcePrefixes
+                    ? usnFormat === 'RVCE'
+                      ? 'RVCE22CS045'
+                      : '1RV22CS045'
+                    : `Enter ${bootstrap.studentIdLabel}`
+                }
               />
-              <div className="form-hint">Accepted: 1RV22CS045 or RVCE22CS045</div>
+              {usnInlineError ? (
+                <div className="text-[11.5px] text-[var(--status-danger-text)] mt-1">
+                  {usnInlineError}
+                </div>
+              ) : (
+                supportsRvcePrefixes && (
+                  <div className="form-hint">Accepted: 1RV22CS045 or RVCE22CS045</div>
+                )
+              )}
             </div>
 
             <div className="form-group">
@@ -295,7 +335,7 @@ export const StudentProfileScreen: React.FC = () => {
           >
             <div className="form-group">
               <label className="form-label" htmlFor="semester">
-                Semester
+                {termLabel}
               </label>
               <select
                 id="semester"
@@ -303,9 +343,9 @@ export const StudentProfileScreen: React.FC = () => {
                 onChange={(e) => setSemester(Number(e.target.value))}
                 className="form-select"
               >
-                {SEMESTERS.map((s) => (
+                {availableTerms.map((s) => (
                   <option key={s} value={s}>
-                    Semester {s}
+                    {termLabel} {s}
                   </option>
                 ))}
               </select>
@@ -407,11 +447,12 @@ export const StudentProfileScreen: React.FC = () => {
                     alignItems: 'center',
                     gap: 6,
                     padding: '4px 10px',
-                    borderRadius: 16,
-                    background: '#EDEBFA',
-                    color: '#6D65A5',
+                    borderRadius: 6,
+                    background: 'var(--surface-subtle)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-primary)',
                     fontSize: 12,
-                    fontWeight: 700,
+                    fontWeight: 500,
                   }}
                 >
                   {item}
@@ -421,7 +462,7 @@ export const StudentProfileScreen: React.FC = () => {
                     style={{
                       background: 'none',
                       border: 'none',
-                      color: '#6D65A5',
+                      color: 'var(--text-secondary)',
                       cursor: 'pointer',
                       fontSize: 14,
                       lineHeight: 1,
@@ -435,8 +476,10 @@ export const StudentProfileScreen: React.FC = () => {
           </div>
 
           {/* Consent & Privacy Preferences */}
-          <div className="mt-5 p-4 rounded-xl border border-[#D6E4EE] bg-slate-50/70 space-y-3 text-xs">
-            <div className="font-bold text-[#0A2540]">Privacy, Consent &amp; Preferences</div>
+          <div className="mt-5 p-4 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] space-y-3 text-xs">
+            <div className="font-medium text-[var(--text-primary)]">
+              Privacy, consent and preferences
+            </div>
 
             <label className="flex items-start gap-2.5 cursor-pointer">
               <input
@@ -445,14 +488,14 @@ export const StudentProfileScreen: React.FC = () => {
                 onChange={(e) => setPrivacyAccepted(e.target.checked)}
                 className="mt-0.5"
               />
-              <span className="text-slate-700 leading-relaxed">
+              <span className="text-[var(--text-secondary)] leading-relaxed">
                 I have read and accept the{' '}
-                <Link to="/privacy" className="text-[#1D63ED] font-semibold hover:underline">
-                  Privacy Policy
+                <Link to="/privacy" className="text-[var(--accent)] font-medium hover:underline">
+                  Privacy policy
                 </Link>{' '}
                 and{' '}
-                <Link to="/terms" className="text-[#1D63ED] font-semibold hover:underline">
-                  Terms of Service
+                <Link to="/terms" className="text-[var(--accent)] font-medium hover:underline">
+                  Terms of service
                 </Link>
                 . *
               </span>
@@ -465,46 +508,64 @@ export const StudentProfileScreen: React.FC = () => {
                 onChange={(e) => setAgeVerified(e.target.checked)}
                 className="mt-0.5"
               />
-              <span className="text-slate-700 leading-relaxed">
-                I confirm I am at least 18 years old or enrolled at RVCE with parent/guardian authorization. *
+              <span className="text-[var(--text-secondary)] leading-relaxed">
+                I confirm I am at least 18 years old or enrolled at {bootstrap.name} with parent/guardian authorization. *
               </span>
             </label>
 
-            <label className="flex items-center justify-between gap-3 pt-1 border-t border-slate-200/70 cursor-pointer">
-              <span className="text-slate-700">Show my profile in Team Formation Student Directory</span>
-              <input
-                type="checkbox"
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
+              <span className="text-[var(--text-secondary)]">
+                Show my profile in Team Formation directory
+              </span>
+              <TactileSwitch
                 checked={directoryDiscoverable}
-                onChange={(e) => setDirectoryDiscoverable(e.target.checked)}
+                onChange={setDirectoryDiscoverable}
+                ariaLabel="Toggle directory visibility"
               />
-            </label>
+            </div>
 
-            <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-slate-700">Receive Faculty Broadcast Announcements by Email</span>
-              <input
-                type="checkbox"
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[var(--text-secondary)]">
+                Receive faculty broadcast emails
+              </span>
+              <TactileSwitch
                 checked={emailBroadcastsEnabled}
-                onChange={(e) => setEmailBroadcastsEnabled(e.target.checked)}
+                onChange={setEmailBroadcastsEnabled}
+                ariaLabel="Toggle email broadcasts"
               />
-            </label>
+            </div>
 
-            <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-slate-700">Enable Browser Push Alerts for mentor summons &amp; meetings</span>
-              <input
-                type="checkbox"
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[var(--text-secondary)]">
+                Enable browser alerts for mentor summons and meetings
+              </span>
+              <TactileSwitch
                 checked={browserAlertsOptIn}
-                onChange={(e) => setBrowserAlertsOptIn(e.target.checked)}
+                onChange={setBrowserAlertsOptIn}
+                ariaLabel="Toggle browser push alerts"
               />
-            </label>
+            </div>
+
+            {notifPermissionDenied && (
+              <PermissionDeniedNotice
+                capability="Browser notification access"
+                reason="Browser alerts are currently blocked for this origin, so notifications will stay in-app until allowed."
+                settingsHint="Allow Notifications from the site info icon beside the URL bar."
+              />
+            )}
           </div>
 
-          <div style={{ marginTop: 24, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-            <Link to="/profile/faculty" className="text-xs font-semibold text-[#1D63ED] hover:underline">
-              Are you faculty? Switch to Faculty Onboarding →
+          <div className="mt-6 flex justify-between items-center flex-wrap gap-3">
+            <Link to="/profile/faculty" className="text-xs font-medium text-[var(--accent)] hover:underline">
+              Are you faculty? Switch to Faculty Onboarding
             </Link>
-            <button type="submit" disabled={loading} className="btn btn-primary" style={{ padding: '12px 24px' }}>
-              {loading ? 'Saving Profile...' : 'Save & Continue to Workspace ↗'}
-            </button>
+            <ProgressButton
+              type="submit"
+              busy={loading}
+              progressLabel="Saving profile..."
+              idleContent={<span>Save and continue to workspace</span>}
+              className="btn btn-primary h-11 px-5 text-[13.5px]"
+            />
           </div>
         </form>
       </AppCard>

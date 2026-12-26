@@ -2,13 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Trash2, KeyRound, ShieldAlert, CheckCircle, ArrowLeft, LogOut, ShieldCheck, Download, Bell } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useBootstrap } from '../../context/BootstrapContext';
 import { useToast } from '../../context/ToastContext';
+import { getAcademicTermLabel } from '../../types/institution';
 import { AuthService } from '../../services/auth.service';
 import { AppCard } from '../../components/common/AppCard';
 import { PageHeader } from '../../components/common/PageHeader';
 import { Modal } from '../../components/common/Modal';
+import { HoldToConfirmButton, TactileSwitch } from '../../components/common/MotionPrimitives';
+import { PermissionDeniedNotice, SuccessNextStepBanner } from '../../components/common/StateViews';
 import { validateStrongPassword } from '../../utils/auth-security';
 import { formatUserError } from '../../utils/errorSanitizer';
+import { clearNamedDraft, readNamedDraft, saveNamedDraft } from '../../utils/sessionDraft';
 import { PushNotificationsService } from '../../services/pushNotifications.service';
 
 const BRANCHES = [
@@ -45,8 +50,10 @@ const DEPARTMENTS = [
 ];
 
 export const EditProfileScreen: React.FC = () => {
-  const { user, profile, isMentor, refreshProfile, signOut } = useAuth();
+  const { user, profile, isMentor, refreshProfile, signOut, logoutAllDevices } = useAuth();
+  const { bootstrap } = useBootstrap();
   const { showToast } = useToast();
+  const [loggingOutAll, setLoggingOutAll] = useState(false);
   const navigate = useNavigate();
 
   const [fullName, setFullName] = useState(profile?.fullName || '');
@@ -73,6 +80,8 @@ export const EditProfileScreen: React.FC = () => {
   const isUsnLocked = Boolean(profile?.usn && profile.usn.trim().length > 0);
   const isCodeFixed = Boolean(profile?.facultyCode && profile.facultyCode.trim().length > 0);
 
+  const [restoredDraft, setRestoredDraft] = useState(false);
+  const [pushPermissionDenied, setPushPermissionDenied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
@@ -81,6 +90,60 @@ export const EditProfileScreen: React.FC = () => {
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [stepUpVerified, setStepUpVerified] = useState(false);
   const [verifyingStepUp, setVerifyingStepUp] = useState(false);
+
+  useEffect(() => {
+    const saved = readNamedDraft<{
+      fullName?: string;
+      branch?: string;
+      section?: string;
+      semester?: number;
+      department?: string;
+      skills?: string[];
+      interests?: string[];
+      emailBroadcastsEnabled?: boolean;
+      directoryDiscoverable?: boolean;
+    }>('edit-profile');
+    if (saved) {
+      if (typeof saved.fullName === 'string') setFullName(saved.fullName);
+      if (typeof saved.branch === 'string') setBranch(saved.branch);
+      if (typeof saved.section === 'string') setSection(saved.section);
+      if (typeof saved.semester === 'number') setSemester(saved.semester);
+      if (typeof saved.department === 'string') setDepartment(saved.department);
+      if (Array.isArray(saved.skills)) setSkills(saved.skills);
+      if (Array.isArray(saved.interests)) setInterests(saved.interests);
+      if (typeof saved.emailBroadcastsEnabled === 'boolean') {
+        setEmailBroadcastsEnabled(saved.emailBroadcastsEnabled);
+      }
+      if (typeof saved.directoryDiscoverable === 'boolean') {
+        setDirectoryDiscoverable(saved.directoryDiscoverable);
+      }
+      setRestoredDraft(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    saveNamedDraft('edit-profile', {
+      fullName,
+      branch,
+      section,
+      semester,
+      department,
+      skills,
+      interests,
+      emailBroadcastsEnabled,
+      directoryDiscoverable,
+    });
+  }, [
+    fullName,
+    branch,
+    section,
+    semester,
+    department,
+    skills,
+    interests,
+    emailBroadcastsEnabled,
+    directoryDiscoverable,
+  ]);
 
   useEffect(() => {
     let mounted = true;
@@ -149,6 +212,8 @@ export const EditProfileScreen: React.FC = () => {
       });
 
       await refreshProfile();
+      clearNamedDraft('edit-profile');
+      setRestoredDraft(false);
       showToast('Profile updated successfully.', 'success');
     } catch (err: any) {
       showToast(formatUserError(err, 'Failed to update profile'), 'error');
@@ -187,7 +252,9 @@ export const EditProfileScreen: React.FC = () => {
     }
     setVerifyingStepUp(true);
     try {
-      await AuthService.beginPasswordChangeVerification(user.id);
+      const domainHint =
+        bootstrap.allowedEmailDomains.length === 1 ? bootstrap.allowedEmailDomains[0] : undefined;
+      await AuthService.beginPasswordChangeVerification(user.id, domainHint);
     } catch (err: any) {
       showToast(err?.message || 'Failed to launch Google verification.', 'error');
       setVerifyingStepUp(false);
@@ -253,7 +320,7 @@ export const EditProfileScreen: React.FC = () => {
         }
       />
 
-      <AppCard title="Identity Details" subtitle="Email is locked to your verified RVCE Google Account.">
+      <AppCard title="Identity Details" subtitle={`Email is locked to your verified ${bootstrap.name} account.`}>
         <form onSubmit={handleSave}>
           <div className="form-group">
             <label className="form-label" htmlFor="edit-email">
@@ -294,7 +361,7 @@ export const EditProfileScreen: React.FC = () => {
               >
                 <div className="form-group">
                   <label className="form-label" htmlFor="edit-usn">
-                    USN {isUsnLocked ? '(Locked)' : ''}
+                    {bootstrap.studentIdLabel} {isUsnLocked ? '(Locked)' : ''}
                   </label>
                   <input
                     id="edit-usn"
@@ -336,7 +403,7 @@ export const EditProfileScreen: React.FC = () => {
               >
                 <div className="form-group">
                   <label className="form-label" htmlFor="edit-semester">
-                    Semester
+                    {getAcademicTermLabel(bootstrap.academicTermType)}
                   </label>
                   <select
                     id="edit-semester"
@@ -344,9 +411,9 @@ export const EditProfileScreen: React.FC = () => {
                     onChange={(e) => setSemester(Number(e.target.value))}
                     className="form-select"
                   >
-                    {SEMESTERS.map((s) => (
+                    {SEMESTERS.filter((s) => s <= (bootstrap.maxTerms || 8)).map((s) => (
                       <option key={s} value={s}>
-                        Semester {s}
+                        {getAcademicTermLabel(bootstrap.academicTermType)} {s}
                       </option>
                     ))}
                   </select>
@@ -438,11 +505,12 @@ export const EditProfileScreen: React.FC = () => {
                       key={item}
                       style={{
                         padding: '4px 10px',
-                        borderRadius: 16,
-                        background: '#EDEBFA',
-                        color: '#6D65A5',
+                        borderRadius: 6,
+                        background: 'var(--surface-subtle)',
+                        border: '1px solid var(--border-subtle)',
+                        color: 'var(--text-primary)',
                         fontSize: 12,
-                        fontWeight: 700,
+                        fontWeight: 500,
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 6,
@@ -452,7 +520,7 @@ export const EditProfileScreen: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => removeInterest(item)}
-                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6D65A5' }}
+                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}
                       >
                         ×
                       </button>
@@ -513,37 +581,50 @@ export const EditProfileScreen: React.FC = () => {
         subtitle="Manage optional communications, directory visibility, and download a full copy of your TrackMent records."
       >
         <div className="space-y-3 text-xs">
-          {!isMentor && (
-            <label className="flex items-start justify-between gap-3 p-3 rounded-xl border border-[#D6E4EE] bg-slate-50/70 cursor-pointer">
-              <div>
-                <div className="font-bold text-[#0A2540]">Show in Team Formation Student Directory</div>
-                <div className="text-slate-500 mt-0.5">
-                  Allows unteamed peers to invite you (email hidden, USN masked). Click Save Profile Changes above to persist.
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={directoryDiscoverable}
-                onChange={(e) => setDirectoryDiscoverable(e.target.checked)}
-                className="mt-1"
-              />
-            </label>
+          {restoredDraft && (
+            <SuccessNextStepBanner
+              message="Unsaved profile edits were restored from your last session."
+              nextLabel="Dismiss notice"
+              onNext={() => {
+                clearNamedDraft('edit-profile');
+                setRestoredDraft(false);
+              }}
+            />
           )}
 
-          <label className="flex items-start justify-between gap-3 p-3 rounded-xl border border-[#D6E4EE] bg-slate-50/70 cursor-pointer">
+          {!isMentor && (
+            <div className="flex items-start justify-between gap-3 p-3.5 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  Show in Team Formation directory
+                </div>
+                <div className="text-[var(--text-secondary)] mt-0.5">
+                  Allows unteamed peers to invite you with masked student ID. Save profile changes to persist.
+                </div>
+              </div>
+              <TactileSwitch
+                checked={directoryDiscoverable}
+                onChange={setDirectoryDiscoverable}
+                ariaLabel="Toggle directory visibility"
+              />
+            </div>
+          )}
+
+          <div className="flex items-start justify-between gap-3 p-3.5 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]">
             <div>
-              <div className="font-bold text-[#0A2540]">Receive Faculty Broadcast Announcements by Email</div>
-              <div className="text-slate-500 mt-0.5">
-                Urgent consultation summons &amp; appointment updates remain active. Click Save Profile Changes above to persist.
+              <div className="font-medium text-[var(--text-primary)]">
+                Receive faculty announcements by email
+              </div>
+              <div className="text-[var(--text-secondary)] mt-0.5">
+                Urgent consultation summons and appointment updates remain active. Save profile changes to persist.
               </div>
             </div>
-            <input
-              type="checkbox"
+            <TactileSwitch
               checked={emailBroadcastsEnabled}
-              onChange={(e) => setEmailBroadcastsEnabled(e.target.checked)}
-              className="mt-1"
+              onChange={setEmailBroadcastsEnabled}
+              ariaLabel="Toggle broadcast email alerts"
             />
-          </label>
+          </div>
 
           <div className="flex flex-wrap items-center gap-2.5 pt-1">
             <button
@@ -551,10 +632,9 @@ export const EditProfileScreen: React.FC = () => {
               disabled={exportingData}
               onClick={handleDownloadPersonalData}
               className="btn btn-sm"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
             >
-              <Download size={14} />
-              <span>{exportingData ? 'Preparing Archive...' : 'Download My Data (JSON)'}</span>
+              <Download size={14} strokeWidth={1.6} />
+              <span>{exportingData ? 'Preparing archive...' : 'Download my data (JSON)'}</span>
             </button>
 
             {!isMentor && (
@@ -563,6 +643,11 @@ export const EditProfileScreen: React.FC = () => {
                 onClick={async () => {
                   try {
                     const res = await PushNotificationsService.subscribeWebPush();
+                    if (res.permission === 'denied') {
+                      setPushPermissionDenied(true);
+                    } else {
+                      setPushPermissionDenied(false);
+                    }
                     showToast(
                       res.message || `Notification status: ${res.permission}`,
                       res.subscribed || res.permission === 'granted' ? 'success' : 'info'
@@ -575,21 +660,28 @@ export const EditProfileScreen: React.FC = () => {
                   }
                 }}
                 className="btn btn-sm"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
               >
-                <Bell size={14} />
-                <span>Enable Push Alerts</span>
+                <Bell size={14} strokeWidth={1.6} />
+                <span>Enable push alerts</span>
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-4 pt-1 text-[12px] font-semibold">
-            <Link to="/privacy" className="text-[#1D63ED] hover:underline inline-flex items-center gap-1">
-              <ShieldCheck size={13} />
-              <span>Privacy Policy</span>
+          {pushPermissionDenied && (
+            <PermissionDeniedNotice
+              capability="Browser push notifications"
+              reason="Required on this device to alert you when your mentor approves a submission or proposes a new consultation slot."
+              settingsHint="Open the site permission icon beside the URL bar, change Notifications to Allow, and retry."
+            />
+          )}
+
+          <div className="flex items-center gap-4 pt-1 text-[12px] font-medium">
+            <Link to="/privacy" className="text-[var(--accent)] hover:underline inline-flex items-center gap-1">
+              <ShieldCheck size={13} strokeWidth={1.6} />
+              <span>Privacy policy</span>
             </Link>
-            <Link to="/terms" className="text-[#1D63ED] hover:underline">
-              Terms of Service
+            <Link to="/terms" className="text-[var(--accent)] hover:underline">
+              Terms of service
             </Link>
           </div>
         </div>
@@ -618,39 +710,59 @@ export const EditProfileScreen: React.FC = () => {
       {/* Account Session / Logout */}
       <AppCard
         title="Account Session"
-        subtitle="Manage your current active session on this device."
+        subtitle="Manage your current session or revoke access across every signed-in browser and mobile device."
         accent={false}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
           <div>
-            <div style={{ fontSize: 13.5, fontWeight: 800, color: '#102F48' }}>Sign Out of TrackMent</div>
-            <div style={{ fontSize: 12, color: '#5E788C', marginTop: 2 }}>
-              Securely end your session on this browser. You can log back in at any time.
+            <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)' }}>Sign Out of TrackMent</div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+              Sign out from this browser or invalidate all active sessions globally.
             </div>
           </div>
-          <button
-            type="button"
-            onClick={async () => {
-              await signOut();
-              showToast('Logged out successfully.', 'info');
-              navigate('/login');
-            }}
-            className="btn"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              background: '#F1F5F9',
-              color: '#334155',
-              fontWeight: 700,
-              padding: '10px 18px',
-              border: '1px solid #CBD5E1',
-              borderRadius: 8,
-              cursor: 'pointer',
-            }}
-          >
-            <LogOut size={16} /> Log Out
-          </button>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+            <button
+              type="button"
+              disabled={loggingOutAll}
+              onClick={async () => {
+                setLoggingOutAll(true);
+                try {
+                  await logoutAllDevices();
+                  showToast('All active sessions revoked across devices.', 'info');
+                  navigate('/login');
+                } catch (err) {
+                  showToast(formatUserError(err, 'Unable to revoke remote sessions.'), 'error');
+                  setLoggingOutAll(false);
+                }
+              }}
+              className="btn"
+            >
+              <ShieldCheck size={15} /> {loggingOutAll ? 'Revoking...' : 'Sign Out All Devices'}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await signOut();
+                showToast('Logged out successfully.', 'info');
+                navigate('/login');
+              }}
+              className="btn"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                background: '#F1F5F9',
+                color: '#334155',
+                fontWeight: 600,
+                padding: '10px 18px',
+                border: '1px solid #CBD5E1',
+                borderRadius: 8,
+                cursor: 'pointer',
+              }}
+            >
+              <LogOut size={16} /> Log Out
+            </button>
+          </div>
         </div>
       </AppCard>
 
@@ -659,12 +771,17 @@ export const EditProfileScreen: React.FC = () => {
         title="Danger Zone"
         subtitle="Irreversible account actions."
         accent={false}
-        style={{ border: '1px solid rgba(179, 79, 92, 0.4)', background: '#FFF9F9' }}
+        style={{
+          border: '1px solid color-mix(in oklch, var(--status-danger-text) 35%, transparent)',
+          background: 'var(--status-danger-bg)',
+        }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
           <div>
-            <div style={{ fontSize: 13.5, fontWeight: 800, color: '#B34F5C' }}>Delete TrackMent Account</div>
-            <div style={{ fontSize: 12, color: '#70899A', marginTop: 2 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 500, color: 'var(--status-danger-text)' }}>
+              Delete TrackMent account
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
               Permanently purges your profile, interests, and non-confirmed records from TrackMent.
             </div>
           </div>
@@ -672,9 +789,8 @@ export const EditProfileScreen: React.FC = () => {
             type="button"
             onClick={() => setShowDeleteModal(true)}
             className="btn btn-danger"
-            style={{ display: 'flex', alignItems: 'center', gap: 6 }}
           >
-            <Trash2 size={15} /> Delete Account
+            <Trash2 size={15} strokeWidth={1.6} /> Delete account
           </button>
         </div>
       </AppCard>
@@ -700,7 +816,7 @@ export const EditProfileScreen: React.FC = () => {
               Google Verification Required
             </div>
             <div style={{ fontSize: 12, color: '#70899A', marginBottom: 10 }}>
-              Confirm your @rvce.edu.in Google session within the last 5 minutes to set or change your password.
+              Confirm your {bootstrap.allowedEmailDomains[0] ? `@${bootstrap.allowedEmailDomains[0]}` : 'institutional'} Google session within the last 5 minutes to set or change your password.
             </div>
             <button
               type="button"
@@ -771,18 +887,18 @@ export const EditProfileScreen: React.FC = () => {
         </form>
       </Modal>
 
-      {/* Delete Confirmation Modal */}
+      {/* Delete Confirmation Modal with Hold-to-Confirm Guard (Cystron #13) */}
       <Modal
         isOpen={showDeleteModal}
         onClose={() => setShowDeleteModal(false)}
-        title="Confirm Account Deletion"
+        title="Confirm account deletion"
         subtitle="This action cannot be undone."
       >
         <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start', marginBottom: 20 }}>
-          <ShieldAlert size={36} color="#B34F5C" style={{ flexShrink: 0 }} />
-          <div style={{ fontSize: 13, color: '#102F48', lineHeight: 1.5 }}>
-            Are you sure you want to delete your TrackMent profile? All your skills, interests, and
-            member records will be permanently removed.
+          <ShieldAlert size={32} strokeWidth={1.6} style={{ flexShrink: 0, color: 'var(--status-danger-text)' }} />
+          <div style={{ fontSize: 13, color: 'var(--text-primary)', lineHeight: 1.5 }}>
+            Press and hold the confirmation button below to permanently delete your TrackMent
+            profile, skills, interests, and unconfirmed records.
           </div>
         </div>
 
@@ -790,9 +906,12 @@ export const EditProfileScreen: React.FC = () => {
           <button type="button" onClick={() => setShowDeleteModal(false)} className="btn">
             Cancel
           </button>
-          <button type="button" onClick={handleDeleteAccount} className="btn btn-danger">
-            Delete Permanently
-          </button>
+          <HoldToConfirmButton
+            label="Hold to delete permanently"
+            holdingLabel="Keep holding..."
+            confirmDurationMs={1250}
+            onConfirm={handleDeleteAccount}
+          />
         </div>
       </Modal>
     </div>

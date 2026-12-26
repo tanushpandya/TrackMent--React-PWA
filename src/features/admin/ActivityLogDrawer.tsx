@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { History, Loader2, RefreshCw, X } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
+import { ResponsiveSheet } from '../../components/common/ResponsiveSheet';
+import { EmptyStateView, SkeletonBlock } from '../../components/common/StateViews';
 import { AdminService } from '../../services/admin.service';
 import { AdminAuditLogEntry } from '../../types/admin';
 
@@ -27,114 +29,83 @@ export const ActivityLogDrawer: React.FC<ActivityLogDrawerProps> = ({ isOpen, on
     loadLogs();
   }, [isOpen, loadLogs]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#0A2540]/40 backdrop-blur-[2px]"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Admin Activity Log"
-      onClick={onClose}
+    <ResponsiveSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Admin audit log"
+      subtitle="Recent mentor reassignments, rule updates, imports, and reminders"
+      desktopWidth={520}
+      footer={
+        <div className="flex items-center justify-end gap-2 w-full">
+          <button
+            type="button"
+            onClick={loadLogs}
+            disabled={loading}
+            className="btn btn-sm"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.6} />
+            <span>Refresh log</span>
+          </button>
+          <button type="button" onClick={onClose} className="btn btn-primary btn-sm">
+            Done
+          </button>
+        </div>
+      }
     >
-      <div
-        className="w-full max-w-lg bg-white h-full shadow-2xl border-l border-[#D6E4EE] flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-5 py-4 border-b border-[#D6E4EE] flex items-center justify-between bg-[#F8FAFC]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#F3F2FA] border border-[#DDD9F2] text-[#6D65A5] flex items-center justify-center">
-              <History className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-[#0A2540]">Admin Audit Log</h2>
-              <p className="text-[11px] text-slate-500">
-                Recent mentor reassignments, rule updates, imports, and reminders
-              </p>
-            </div>
+      <div className="space-y-2.5">
+        {loading && logs.length === 0 ? (
+          <div className="space-y-2.5">
+            <SkeletonBlock className="h-20 w-full" />
+            <SkeletonBlock className="h-20 w-full" />
+            <SkeletonBlock className="h-20 w-full" />
           </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={loadLogs}
-              disabled={loading}
-              aria-label="Refresh logs"
-              className="h-8 px-2.5 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 inline-flex items-center gap-1"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close drawer"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-          {loading && logs.length === 0 ? (
-            <div className="py-12 text-center text-slate-500">
-              <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-[#6D65A5]" />
-              <p className="text-xs font-semibold">Loading audit history...</p>
-            </div>
-          ) : logs.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-500">
-              No administrative actions recorded yet.
-            </div>
-          ) : (
-            logs.map((entry) => {
-              const diffEntries = Object.entries(entry.diffJson || {});
-              return (
-                <div
-                  key={entry.id}
-                  className="p-3.5 rounded-xl border border-[#D6E4EE] bg-white space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="px-2 py-0.5 rounded bg-[#F3F2FA] border border-[#DDD9F2] text-[#6D65A5] text-[10.5px] font-bold uppercase font-mono">
-                      {entry.action}
-                    </span>
-                    <span className="text-[11px] text-slate-400">
-                      {entry.createdAt ? new Date(entry.createdAt).toLocaleString() : '—'}
-                    </span>
-                  </div>
-
-                  <div className="text-xs text-[#0A2540]">
-                    <span className="font-semibold text-slate-500">Target:</span>{' '}
-                    <span className="font-mono font-bold">
-                      {entry.targetType} #{entry.targetId}
-                    </span>
-                  </div>
-
-                  {diffEntries.length > 0 && (
-                    <div className="rounded-lg bg-slate-50 border border-slate-100 p-2 text-[11px] font-mono text-slate-600 space-y-0.5 overflow-x-auto">
-                      {diffEntries.map(([k, v]) => (
-                        <div key={k}>
-                          <span className="text-slate-400">{k}:</span>{' '}
-                          <span>{typeof v === 'string' ? v : JSON.stringify(v)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+        ) : logs.length === 0 ? (
+          <EmptyStateView
+            title="No audit events yet"
+            reason="Administrative actions such as mentor reassignments and policy updates will appear here."
+            ctaLabel="Refresh"
+            onCtaClick={loadLogs}
+          />
+        ) : (
+          logs.map((entry) => {
+            const diffEntries = Object.entries(entry.diffJson || {});
+            return (
+              <div
+                key={entry.id}
+                className="p-3.5 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="px-2 py-0.5 rounded-[6px] bg-[var(--accent-soft)] border border-[var(--border-subtle)] text-[var(--accent)] text-[11px] font-medium font-mono">
+                    {entry.action}
+                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    {entry.createdAt ? new Date(entry.createdAt).toLocaleString() : '—'}
+                  </span>
                 </div>
-              );
-            })
-          )}
-        </div>
+
+                <div className="text-xs text-[var(--text-primary)]">
+                  <span className="text-[var(--text-secondary)]">Target:</span>{' '}
+                  <span className="font-mono font-medium">
+                    {entry.targetType} #{entry.targetId}
+                  </span>
+                </div>
+
+                {diffEntries.length > 0 && (
+                  <div className="rounded-[8px] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] p-2.5 text-[11px] font-mono text-[var(--text-secondary)] space-y-0.5 overflow-x-auto">
+                    {diffEntries.map(([k, v]) => (
+                      <div key={k}>
+                        <span className="text-[var(--text-muted)]">{k}:</span>{' '}
+                        <span>{typeof v === 'string' ? v : JSON.stringify(v)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
       </div>
-    </div>
+    </ResponsiveSheet>
   );
 };

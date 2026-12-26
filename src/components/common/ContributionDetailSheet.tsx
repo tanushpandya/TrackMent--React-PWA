@@ -1,19 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
-  FileText,
+  CheckCircle2,
+  Clock,
   ExternalLink,
   Eye,
-  Trash2,
+  FileText,
   Flag,
-  Clock,
-  CheckCircle2,
-  XCircle,
-  Loader2,
   User,
+  XCircle,
 } from 'lucide-react';
-import { Modal } from './Modal';
+import { ResponsiveSheet } from './ResponsiveSheet';
 import { SecurePdfViewerModal } from './SecurePdfViewerModal';
 import { ContentReportDialog } from '../legal/ContentReportDialog';
+import { HoldToConfirmButton } from './MotionPrimitives';
+import { EmptyStateView, SkeletonBlock } from './StateViews';
 import { ContributionFile, ContributionModel } from '../../types';
 import { StorageService } from '../../services/storage.service';
 import { ContributionService } from '../../services/contribution.service';
@@ -45,7 +45,6 @@ export const ContributionDetailSheet: React.FC<ContributionDetailSheetProps> = (
   const [files, setFiles] = useState<ContributionFile[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [pdfPreview, setPdfPreview] = useState<ContributionFile | null>(null);
   const [reportTarget, setReportTarget] = useState<{
     targetType: 'CONTRIBUTION' | 'LINK';
@@ -54,7 +53,6 @@ export const ContributionDetailSheet: React.FC<ContributionDetailSheetProps> = (
 
   useEffect(() => {
     if (!isOpen || !contribution) return;
-    setConfirmDelete(false);
     if (contribution.files && contribution.files.length > 0) {
       setFiles(contribution.files);
       return;
@@ -84,13 +82,27 @@ export const ContributionDetailSheet: React.FC<ContributionDetailSheetProps> = (
 
   const statusBadge =
     contribution.status === 'CONFIRMED'
-      ? { label: 'Confirmed', cls: 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]', icon: <CheckCircle2 className="w-3.5 h-3.5" /> }
+      ? {
+          label: 'Confirmed',
+          cls: 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed-text)] border-[var(--border-subtle)]',
+          icon: <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={1.6} />,
+        }
       : contribution.status === 'REJECTED'
-      ? { label: 'Needs Revision', cls: 'bg-[#FFF1F2] text-[#BE123C] border-[#FECDD3]', icon: <XCircle className="w-3.5 h-3.5" /> }
-      : { label: 'Pending Review', cls: 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]', icon: <Clock className="w-3.5 h-3.5" /> };
+      ? {
+          label: 'Needs revision',
+          cls: 'bg-[var(--status-danger-bg)] text-[var(--status-danger-text)] border-[var(--border-subtle)]',
+          icon: <XCircle className="w-3.5 h-3.5" strokeWidth={1.6} />,
+        }
+      : {
+          label: 'Pending review',
+          cls: 'bg-[var(--status-pending-bg)] text-[var(--status-pending-text)] border-[var(--border-subtle)]',
+          icon: <Clock className="w-3.5 h-3.5" strokeWidth={1.6} />,
+        };
 
   const handleOpenFile = async (file: ContributionFile) => {
-    const isPdf = file.fileName.toLowerCase().endsWith('.pdf') || file.storagePath.toLowerCase().endsWith('.pdf');
+    const isPdf =
+      file.fileName.toLowerCase().endsWith('.pdf') ||
+      file.storagePath.toLowerCase().endsWith('.pdf');
     if (isPdf) {
       setPdfPreview(file);
       return;
@@ -120,58 +132,94 @@ export const ContributionDetailSheet: React.FC<ContributionDetailSheetProps> = (
 
   return (
     <>
-      <Modal
+      <ResponsiveSheet
         isOpen={isOpen}
         onClose={onClose}
         title={contribution.title}
         subtitle={`Submission #${contribution.id}`}
-        maxWidth={640}
+        desktopWidth={620}
+        footer={
+          <div className="flex items-center justify-between gap-2 flex-wrap w-full">
+            <button
+              type="button"
+              onClick={() =>
+                setReportTarget({
+                  targetType: 'CONTRIBUTION',
+                  targetRef: `contribution:${contribution.id}:${contribution.title}`,
+                })
+              }
+              className="btn btn-sm text-[var(--text-secondary)] hover:text-[var(--status-danger-text)]"
+            >
+              <Flag className="w-3.5 h-3.5" strokeWidth={1.6} />
+              <span>Report issue</span>
+            </button>
+
+            {canDelete && (
+              <HoldToConfirmButton
+                label="Hold to delete"
+                holdingLabel="Keep holding..."
+                disabled={deleting}
+                onConfirm={handleDelete}
+              />
+            )}
+          </div>
+        }
       >
-        <div className="space-y-4">
+        <div className="space-y-5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className={`px-2.5 py-1 rounded-md border text-xs font-bold inline-flex items-center gap-1.5 ${statusBadge.cls}`}>
+            <span
+              className={`px-2.5 py-1 rounded-[6px] border text-xs font-medium inline-flex items-center gap-1.5 ${statusBadge.cls}`}
+            >
               {statusBadge.icon}
               <span>{statusBadge.label}</span>
             </span>
 
-            <div className="flex items-center gap-2 text-xs text-slate-500">
-              <User className="w-3.5 h-3.5" />
-              <span className="font-semibold text-[#0A2540]">
-                {contribution.authorName || 'Team Member'}
+            <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <User className="w-3.5 h-3.5 text-[var(--text-muted)]" strokeWidth={1.6} />
+              <span className="font-medium text-[var(--text-primary)]">
+                {contribution.authorName || 'Team member'}
               </span>
               {contribution.createdAt && (
-                <span>• {new Date(contribution.createdAt).toLocaleDateString()}</span>
+                <span className="text-[var(--text-muted)]">
+                  {new Date(contribution.createdAt).toLocaleDateString()}
+                </span>
               )}
             </div>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-[#D6E4EE] text-xs sm:text-[13px] text-slate-700 leading-relaxed whitespace-pre-wrap">
+          <div className="p-3.5 rounded-[10px] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] text-[13px] text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap">
             {contribution.description || 'No description provided.'}
           </div>
 
           {/* Proof Files */}
           <div className="space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Uploaded Proof Files ({files.length})
+            <div className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Uploaded proof files ({files.length})
             </div>
             {loadingFiles ? (
-              <div className="text-xs text-slate-400 flex items-center gap-1.5">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading files...
+              <div className="space-y-2">
+                <SkeletonBlock className="h-12 w-full" />
+                <SkeletonBlock className="h-12 w-full" />
               </div>
             ) : files.length === 0 ? (
-              <div className="text-xs text-slate-400">No attached files.</div>
+              <EmptyStateView
+                title="No attached proof files"
+                reason="Files uploaded alongside this deliverable will appear here."
+              />
             ) : (
               <div className="space-y-2">
                 {files.map((file) => (
                   <div
                     key={file.id}
-                    className="p-3 rounded-lg border border-[#D6E4EE] bg-white flex items-center justify-between gap-3"
+                    className="p-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <FileText className="w-4 h-4 text-[#1D63ED] shrink-0" />
+                      <FileText className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.6} />
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-[#0A2540] truncate">{file.fileName}</div>
-                        <div className="text-[11px] text-slate-400 font-mono">
+                        <div className="text-xs font-medium text-[var(--text-primary)] truncate">
+                          {file.fileName}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] font-mono">
                           {StorageService.formatBytes(file.fileSizeBytes)}
                         </div>
                       </div>
@@ -179,9 +227,9 @@ export const ContributionDetailSheet: React.FC<ContributionDetailSheetProps> = (
                     <button
                       type="button"
                       onClick={() => handleOpenFile(file)}
-                      className="h-7 px-2.5 rounded-md bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D63ED] text-xs font-bold inline-flex items-center gap-1 shrink-0"
+                      className="btn btn-sm bg-[var(--accent-soft)] text-[var(--accent)] shrink-0"
                     >
-                      <Eye className="w-3.5 h-3.5" />
+                      <Eye className="w-3.5 h-3.5" strokeWidth={1.6} />
                       <span>Preview</span>
                     </button>
                   </div>
@@ -192,11 +240,11 @@ export const ContributionDetailSheet: React.FC<ContributionDetailSheetProps> = (
 
           {/* External Links */}
           <div className="space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              External Proof Links ({contribution.links?.length || 0})
+            <div className="text-[12px] font-medium text-[var(--text-secondary)]">
+              External proof links ({contribution.links?.length || 0})
             </div>
-            {(!contribution.links || contribution.links.length === 0) ? (
-              <div className="text-xs text-slate-400">No external links attached.</div>
+            {!contribution.links || contribution.links.length === 0 ? (
+              <div className="text-xs text-[var(--text-muted)]">No external links attached.</div>
             ) : (
               <div className="space-y-1.5">
                 {contribution.links.map((rawLink, idx) => {
@@ -205,24 +253,24 @@ export const ContributionDetailSheet: React.FC<ContributionDetailSheetProps> = (
                   return (
                     <div
                       key={idx}
-                      className="p-2.5 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF]/60 flex items-center justify-between gap-2"
+                      className="p-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--accent-soft)] flex items-center justify-between gap-2"
                     >
                       <a
                         href={safe}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="text-xs font-semibold text-[#1D63ED] hover:underline flex items-center gap-1.5 min-w-0 truncate"
+                        className="text-xs font-medium text-[var(--accent)] hover:underline flex items-center gap-1.5 min-w-0 truncate"
                       >
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
                         <span className="truncate">{safe}</span>
                       </a>
                       <button
                         type="button"
                         onClick={() => setReportTarget({ targetType: 'LINK', targetRef: safe })}
-                        title="Report unsafe or infringing link"
-                        className="text-slate-400 hover:text-[#BE123C] p-1 shrink-0"
+                        title="Report unsafe or broken link"
+                        className="text-[var(--text-muted)] hover:text-[var(--status-danger-text)] p-1 shrink-0"
                       >
-                        <Flag className="w-3.5 h-3.5" />
+                        <Flag className="w-3.5 h-3.5" strokeWidth={1.6} />
                       </button>
                     </div>
                   );
@@ -230,58 +278,8 @@ export const ContributionDetailSheet: React.FC<ContributionDetailSheetProps> = (
               </div>
             )}
           </div>
-
-          {/* Footer actions */}
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() =>
-                setReportTarget({
-                  targetType: 'CONTRIBUTION',
-                  targetRef: `contribution:${contribution.id}:${contribution.title}`,
-                })
-              }
-              className="h-8 px-3 rounded-lg border border-[#D6E4EE] text-xs font-semibold text-slate-600 hover:text-[#BE123C] hover:border-[#FECDD3] inline-flex items-center gap-1.5"
-            >
-              <Flag className="w-3.5 h-3.5" />
-              <span>Report Issue</span>
-            </button>
-
-            {canDelete && !confirmDelete && (
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                className="h-8 px-3 rounded-lg border border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C] text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete Submission</span>
-              </button>
-            )}
-
-            {canDelete && confirmDelete && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-[#BE123C]">Delete permanently?</span>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(false)}
-                  className="h-8 px-2.5 rounded-lg border border-[#D6E4EE] text-xs font-semibold text-slate-600"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={deleting}
-                  onClick={handleDelete}
-                  className="h-8 px-3 rounded-lg bg-[#BE123C] text-white text-xs font-bold inline-flex items-center gap-1"
-                >
-                  {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Confirm Delete</span>
-                </button>
-              </div>
-            )}
-          </div>
         </div>
-      </Modal>
+      </ResponsiveSheet>
 
       <SecurePdfViewerModal
         isOpen={Boolean(pdfPreview)}

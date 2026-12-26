@@ -1,20 +1,17 @@
-import { supabase } from './supabase';
+import { apiClient } from '../lib/apiClient';
 import { ContentReportPayload } from '../types';
 
 export class ContentReportService {
   static async submitReport(payload: ContentReportPayload): Promise<void> {
-    const { data: userData } = await supabase.auth.getUser();
-    const userId = userData.user?.id;
-    if (!userId) throw new Error('You must be signed in to report content.');
+    const mappedTargetType =
+      payload.targetType === 'LINK' ? 'EXTERNAL_LINK' : payload.targetType;
 
-    const { error } = await supabase.from('content_reports').insert({
-      reporter_id: userId,
+    await apiClient.postJson('/api/v1/reports', {
       team_id: payload.teamId ?? null,
-      target_type: payload.targetType,
+      target_type: mappedTargetType,
       target_ref: payload.targetRef,
       reason: payload.reason,
       details: payload.details?.trim() || null,
     });
-    if (error) throw error;
   }
 }

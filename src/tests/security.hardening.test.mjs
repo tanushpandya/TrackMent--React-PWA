@@ -22,6 +22,25 @@ async function importTsModule(relPath) {
   return import(`data:text/javascript;base64,${encoded}`);
 }
 
+function collectNonTestSourceFiles(dir) {
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'tests' || entry.name === '__tests__') continue;
+      results.push(...collectNonTestSourceFiles(full));
+    } else if (
+      (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) &&
+      !entry.name.endsWith('.test.ts') &&
+      !entry.name.endsWith('.test.tsx') &&
+      !entry.name.endsWith('.spec.ts')
+    ) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
 function makeUnsignedJwt(payload) {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' }), 'utf8').toString('base64url');
   const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -33,25 +52,41 @@ async function run() {
   const urlUtils = await importTsModule('src/utils/url.ts');
   const authSec = await importTsModule('src/utils/auth-security.ts');
 
-  // 1. Formula injection neutralization (CWE-1236)
-  for (const payload of ['=CMD()', '+1+1', '-2+3', '@SUM(A1)', '\t=1', '\r=1']) {
-    const clean = spreadsheet.sanitizeSpreadsheetText(payload);
-    assert.equal(clean, `'${payload}`, `Expected leading apostrophe for ${JSON.stringify(payload)}`);
+  // 1. Formula injection neutralization (CWE-1236) including leading whitespace triggers
+  for (const payload of [
+    '=CMD()',
+    '+1+1',
+    '-2+3',
+    '@SUM(A1)',
+    '\t=1',
+    '\r=1',
+    ' =1+1',
+    '  +CMD()',
+    ' -SUM(A1)',
+    '  @evil()',
+  ]) {
+    const cleanCell = spreadsheet.sanitizeSpreadsheetCell(payload);
+    assert.equal(cleanCell, `'${payload}`, `Expected leading apostrophe for ${JSON.stringify(payload)}`);
+    assert.equal(spreadsheet.sanitizeSpreadsheetText(payload), `'${payload}`);
     const csv = spreadsheet.sanitizeCsvCell(payload);
     assert.ok(csv.startsWith(`"'`), `Expected RFC4180 quoted & neutralized CSV cell for ${csv}`);
   }
-  assert.equal(spreadsheet.sanitizeSpreadsheetText('1RV23CS001'), '1RV23CS001');
+  assert.equal(spreadsheet.sanitizeSpreadsheetCell('1RV23CS001'), '1RV23CS001');
   assert.equal(spreadsheet.sanitizeCsvCell('Quote "Test"'), '"Quote ""Test"""');
   assert.equal(spreadsheet.sanitizeCsvCell(null), '""');
 
-  // 2. External URL sanitization
+  // 2. Strict HTTPS external URL sanitization & trusted PDF fetch URI checks
   assert.equal(urlUtils.sanitizeExternalUrl('javascript:alert(1)'), null);
   assert.equal(urlUtils.sanitizeExternalUrl('data:text/html,<script>1</script>'), null);
   assert.equal(urlUtils.sanitizeExternalUrl('file:///C:/Windows/win.ini'), null);
   assert.equal(urlUtils.sanitizeExternalUrl('http://'), null);
+  assert.equal(urlUtils.sanitizeExternalUrl('http://rvce.edu.in/portal'), null, 'Plaintext http:// URLs must be rejected');
   assert.equal(urlUtils.sanitizeExternalUrl('ftp://files.rvce.edu.in/doc.pdf'), null);
   assert.equal(urlUtils.sanitizeExternalUrl('https://github.com/rvce/trackment'), 'https://github.com/rvce/trackment');
-  assert.equal(urlUtils.sanitizeExternalUrl('http://rvce.edu.in/portal'), 'http://rvce.edu.in/portal');
+  assert.equal(urlUtils.isTrustedPdfFetchUri('https://storage.example.com/report.pdf'), true);
+  assert.equal(urlUtils.isTrustedPdfFetchUri('blob:https://trackment.app/abc-123'), true);
+  assert.equal(urlUtils.isTrustedPdfFetchUri('http://insecure.example.com/report.pdf'), false);
+  assert.equal(urlUtils.isTrustedPdfFetchUri('javascript:alert(1)'), false);
 
   // 3. Password policy, CSPRNG team code & Google step-up JWT checks
   assert.ok(authSec.validateStrongPassword('short7'));
@@ -84,7 +119,6 @@ async function run() {
     }),
     true
   );
-  // Reject wrong user
   assert.equal(
     authSec.isRecentGoogleStepUpClaim({
       accessToken: validJwt,
@@ -94,7 +128,6 @@ async function run() {
     }),
     false
   );
-  // Reject password-only amr claim
   const passwordOnlyJwt = makeUnsignedJwt({
     sub: 'user-123',
     amr: [{ method: 'password', timestamp: nowSec }],
@@ -108,7 +141,6 @@ async function run() {
     }),
     false
   );
-  // Reject expired > 5 min
   assert.equal(
     authSec.isRecentGoogleStepUpClaim({
       accessToken: validJwt,
@@ -119,31 +151,42 @@ async function run() {
     false
   );
 
-  // 4. Static client & migration security invariants
+  // 4. Phase 5 Gate B8 static invariants (zero direct Supabase PostgREST/RPC/Storage/Realtime)
+  const nonTestFiles = collectNonTestSourceFiles(path.join(ROOT, 'src'));
+  const forbiddenSupabaseRe = /supabase\.(from|rpc|storage|functions|channel|removeChannel)\b/;
+  for (const filePath of nonTestFiles) {
+    const content = fs.readFileSync(filePath, 'utf8');
+    const rel = path.relative(ROOT, filePath);
+    assert.equal(
+      forbiddenSupabaseRe.test(content),
+      false,
+      `Gate B8 violation: direct Supabase non-auth call found in ${rel}`
+    );
+  }
+
   const supabaseSrc = fs.readFileSync(path.join(ROOT, 'src/services/supabase.ts'), 'utf8');
   assert.ok(supabaseSrc.includes("flowType: 'pkce'"), 'Supabase client must enforce PKCE');
 
+  const apiClientSrc = fs.readFileSync(path.join(ROOT, 'src/lib/apiClient.ts'), 'utf8');
+  assert.ok(apiClientSrc.includes('X-Institution-Id'), 'ApiClient must send tenant header X-Institution-Id');
+  assert.ok(apiClientSrc.includes('Idempotency-Key'), 'ApiClient must send UUIDv4 Idempotency-Key on mutations');
+  assert.ok(/session revoked/i.test(apiClientSrc), 'ApiClient must detect 401 Session revoked');
+
   const authSvcSrc = fs.readFileSync(path.join(ROOT, 'src/services/auth.service.ts'), 'utf8');
-  assert.equal(authSvcSrc.includes(".from('profiles')\n        .upsert("), false, 'Unsafe direct profile upsert fallback must be removed');
-  assert.equal(authSvcSrc.includes('.upsert(payload)'), false, 'Unsafe direct profile upsert fallback must be removed');
-  assert.ok(authSvcSrc.includes('p_user_id: authUser.id'), 'Profile RPCs must bind authenticated user ID');
-  assert.ok(authSvcSrc.includes('p_email: cleanEmail'), 'Profile RPCs must bind authenticated @rvce.edu.in email');
+  assert.ok(authSvcSrc.includes('/api/v1/auth/login'), 'AuthService must support FastAPI login');
+  assert.ok(authSvcSrc.includes('/api/v1/institutions/join'), 'AuthService must use /api/v1/institutions/join');
+  assert.ok(authSvcSrc.includes('/api/v1/me/logout-all'), 'AuthService must support logout-all');
+  assert.ok(authSvcSrc.includes('/api/v1/account/export'), 'AuthService must support personal data export');
+  assert.ok(authSvcSrc.includes('/api/v1/account'), 'AuthService must support account deletion');
 
   const teamSvcSrc = fs.readFileSync(path.join(ROOT, 'src/services/team.service.ts'), 'utf8');
   assert.equal(teamSvcSrc.includes('Math.random('), false, 'Team code generation must not use Math.random()');
-  assert.equal(teamSvcSrc.includes("from('teams')\n      .update({ mentor_id:"), false, 'Unsafe direct mentor claim fallback must be removed');
-  assert.equal(teamSvcSrc.includes('p_verdict:'), false, 'p_verdict does not match respond_to_mentor_request SQL signature');
-  assert.ok(teamSvcSrc.includes('p_accept: accept'), 'respondToMentorRequest and respondToLeadTransfer must pass p_accept boolean matching SQL schema');
-  assert.ok(teamSvcSrc.includes('serializeTeamReportsPayload'), 'update_team_reports must serialize strict snake_case metadata');
-  assert.equal(teamSvcSrc.includes('.update({ reports:'), false, 'Direct teams.reports fallback update must be removed');
-  assert.equal(teamSvcSrc.includes("from('team_members')\n        .delete()"), false, 'Direct team_members delete fallback must be removed');
-  assert.equal(teamSvcSrc.includes("from('team_members').upsert"), false, 'Unsafe direct join request team_members upsert bypass must be removed');
-  assert.ok(teamSvcSrc.includes('p_limit: limit'), 'Directory RPCs must pass bounded p_limit pagination');
+  assert.ok(teamSvcSrc.includes('/api/v1/teams'), 'TeamService must communicate with /api/v1/teams');
 
   const storageSvcSrc = fs.readFileSync(path.join(ROOT, 'src/services/storage.service.ts'), 'utf8');
   assert.ok(storageSvcSrc.includes("file.type !== 'application/pdf'"), 'Report validator must enforce application/pdf MIME type');
   assert.ok(storageSvcSrc.includes('file.size <= 0'), 'File validators must reject 0-byte uploads');
-  assert.ok(storageSvcSrc.includes('seconds = 120'), 'Signed URLs must default to short-lived 120s expiry');
+  assert.ok(storageSvcSrc.includes('/api/v1/storage/'), 'StorageService must use FastAPI /api/v1/storage/* signed endpoints');
 
   const browseStudentsSrc = fs.readFileSync(path.join(ROOT, 'src/features/team-formation/BrowseStudentsScreen.tsx'), 'utf8');
   assert.equal(browseStudentsSrc.includes('cand-1'), false, 'Mock student directory fallback must be removed');
@@ -155,27 +198,21 @@ async function run() {
   assert.ok(extractMarksSrc.includes('phase3Max || 100'), 'Phase 3 default max must be 100');
 
   const teamCtxSrc = fs.readFileSync(path.join(ROOT, 'src/context/TeamContext.tsx'), 'utf8');
-  const teamCtxEvents = teamCtxSrc.match(/postgres_changes',\s*\{[^}]+\}/g) || [];
-  assert.ok(teamCtxEvents.length >= 2);
-  for (const ev of teamCtxEvents) {
-    assert.ok(ev.includes('filter:'), `Unfiltered TeamContext realtime subscription found: ${ev}`);
-  }
+  assert.equal(teamCtxSrc.includes('postgres_changes'), false, 'Legacy Supabase postgres_changes must be removed from TeamContext');
 
   const mentorDashSrc = fs.readFileSync(path.join(ROOT, 'src/features/mentor/MentorDashboard.tsx'), 'utf8');
-  const mentorDashEvents = mentorDashSrc.match(/postgres_changes',\s*\{[^}]+\}/g) || [];
-  assert.ok(mentorDashEvents.length === 3);
-  for (const ev of mentorDashEvents) {
-    assert.ok(ev.includes('filter:'), `Unfiltered MentorDashboard realtime subscription found: ${ev}`);
-  }
+  assert.equal(mentorDashSrc.includes('postgres_changes'), false, 'Legacy Supabase postgres_changes must be removed from MentorDashboard');
 
   const ledgerSrc = fs.readFileSync(path.join(ROOT, 'src/services/ledger.service.ts'), 'utf8');
-  assert.ok(ledgerSrc.includes("supabase.rpc('log_mentor_meeting'"), 'LedgerService must use atomic log_mentor_meeting RPC');
+  assert.ok(ledgerSrc.includes('/api/v1/sync/push'), 'LedgerService must use FastAPI /api/v1/sync/push mutations');
 
-  const feedbackSrc = fs.readFileSync(path.join(ROOT, 'src/services/feedback.service.ts'), 'utf8');
-  assert.ok(feedbackSrc.includes("template: 'MENTOR_FEEDBACK'"), 'Broadcast email payload must match send-team-notification schema');
-  assert.ok(feedbackSrc.includes('private: true'), 'Meeting acknowledgement broadcast must use private Realtime channel');
+  const vercelSrc = fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8');
+  assert.ok(vercelSrc.includes('https://api.trackment.app'), 'vercel.json CSP must allow FastAPI origin');
+  assert.ok(vercelSrc.includes('https://challenges.cloudflare.com'), 'vercel.json CSP must allow Cloudflare Turnstile');
+  assert.ok(vercelSrc.includes('.well-known'), 'vercel.json SPA rewrite must exclude /.well-known/*');
+  assert.equal(vercelSrc.includes('railway.app'), false, 'Legacy Railway rewrite/CSP origin must be removed');
 
-  console.log('Security hardening tests passed (all client-side security invariants verified).');
+  console.log('Security hardening tests passed (all Phase 5 & Gate B8 client-side invariants verified).');
 }
 
 run().catch((err) => {

@@ -15,7 +15,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
 import { AppointmentService } from '../../services/appointment.service';
-import { supabase } from '../../services/supabase';
+import { useTeamSyncSubscription } from '../../hooks/useTeamSync';
 import { AppointmentModel } from '../../types';
 import { formatUserError } from '../../utils/errorSanitizer';
 import { Modal } from '../../components/common/Modal';
@@ -130,23 +130,9 @@ export const StudentMeetingScreen: React.FC = () => {
 
   useEffect(() => {
     loadMeetings();
+  }, [loadMeetings]);
 
-    if (!team) return;
-    const channel = supabase
-      .channel(`realtime:student_appointments_${team.id}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'appointments', filter: `team_id=eq.${team.id}` },
-        () => {
-          loadMeetings();
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [team, loadMeetings]);
+  useTeamSyncSubscription(team?.id, ['appointments'], loadMeetings);
 
   const handleRequestAppointment = async (e: React.FormEvent) => {
     e.preventDefault();

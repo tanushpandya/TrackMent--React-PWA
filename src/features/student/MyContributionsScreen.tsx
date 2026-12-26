@@ -19,12 +19,13 @@ import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
 import { useToast } from '../../context/ToastContext';
 import { ContributionService } from '../../services/contribution.service';
-import { StorageService } from '../../services/storage.service';
-import { supabase } from '../../services/supabase';
+import { StorageService, UploadPhase } from '../../services/storage.service';
+import { useTeamSyncSubscription } from '../../hooks/useTeamSync';
 import { ContributionModel } from '../../types';
 import { Modal } from '../../components/common/Modal';
 import { ContributionDetailSheet } from '../../components/common/ContributionDetailSheet';
 import { SubmitContributionModal } from './SubmitContributionModal';
+import { SlowNetworkProgress } from '../../components/common/StateViews';
 
 interface MyContributionsScreenProps {
   submissionsOnly?: boolean;
@@ -48,6 +49,7 @@ export const MyContributionsScreen: React.FC<MyContributionsScreenProps> = ({
   const [proofLinks, setProofLinks] = useState<string[]>([]);
   const [files, setFiles] = useState<File[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [uploadPhase, setUploadPhase] = useState<UploadPhase | null>(null);
 
   // Modals / Sheets
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
@@ -70,23 +72,9 @@ export const MyContributionsScreen: React.FC<MyContributionsScreenProps> = ({
 
   useEffect(() => {
     loadContributions();
+  }, [loadContributions]);
 
-    if (!team) return;
-    const channel = supabase
-      .channel(`realtime:student_contributions_${team.id}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'contributions', filter: `team_id=eq.${team.id}` },
-        () => {
-          loadContributions();
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [team, loadContributions]);
+  useTeamSyncSubscription(team?.id, ['contributions'], loadContributions);
 
   const handleAddLink = () => {
     const val = linkInput.trim();
@@ -149,7 +137,7 @@ export const MyContributionsScreen: React.FC<MyContributionsScreenProps> = ({
     if (linkInput.trim()) {
       const safe = sanitizeExternalUrl(linkInput.trim());
       if (!safe) {
-        showToast('Pending proof link is not a valid http/https URL.', 'error');
+        showToast('Pending proof link must be a valid https:// URL.', 'error');
         return;
       }
       allLinks.push(safe);
@@ -175,6 +163,7 @@ export const MyContributionsScreen: React.FC<MyContributionsScreenProps> = ({
           teamId: team.id,
           contributionId: contrib.id,
           file,
+          onPhase: setUploadPhase,
         });
         uploadedPaths.push(uploaded.storagePath);
       }
@@ -196,6 +185,7 @@ export const MyContributionsScreen: React.FC<MyContributionsScreenProps> = ({
       showToast(formatUserError(err, 'Failed to submit contribution.'), 'error');
     } finally {
       setIsSubmitting(false);
+      setUploadPhase(null);
     }
   };
 
@@ -389,13 +379,20 @@ export const MyContributionsScreen: React.FC<MyContributionsScreenProps> = ({
                 )}
               </div>
 
+              {isSubmitting && uploadPhase && (
+                <SlowNetworkProgress
+                  phase={uploadPhase}
+                  fileName={files[0]?.name}
+                />
+              )}
+
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full h-9 rounded-lg bg-[#0F4C81] hover:bg-[#1D63ED] text-white text-xs font-semibold shadow-xs transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
+                className="w-full h-9 rounded-[8px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
                 {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Submit Contribution for Review</span>
+                <span>Submit contribution for review</span>
               </button>
             </form>
           </div>

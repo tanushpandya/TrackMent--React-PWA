@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { apiClient, ApiError } from '../lib/apiClient';
 import {
   DEFAULT_RVCE_EVALUATION_CONFIG,
   EvaluationConfigModel,
@@ -9,37 +9,55 @@ import {
   pickBestMatch,
 } from '../types/evaluationConfig';
 
+const SESSION_CONFIGS_KEY = 'trackment_evaluation_configs_cache';
+
+function readCachedConfigs(): EvaluationConfigModel[] {
+  if (typeof sessionStorage === 'undefined') return [];
+  try {
+    const raw = sessionStorage.getItem(SESSION_CONFIGS_KEY);
+    return raw ? (JSON.parse(raw) as EvaluationConfigModel[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedConfigs(configs: EvaluationConfigModel[]): void {
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.setItem(SESSION_CONFIGS_KEY, JSON.stringify(configs));
+  } catch {
+    // Ignore session storage limits
+  }
+}
+
 function parseDeliverables(raw: unknown): PhaseDeliverableConfig[] {
   if (!Array.isArray(raw)) return [];
-  const items: PhaseDeliverableConfig[] = [];
-  for (const item of raw) {
-    if (typeof item === 'string') {
-      items.push({ label: item, required: true });
-    } else if (item && typeof item === 'object') {
+  return raw
+    .map((item) => {
+      if (typeof item === 'string') {
+        return { label: item.trim(), required: true };
+      }
+      if (!item || typeof item !== 'object') return null;
       const obj = item as Record<string, unknown>;
-      items.push({
-        ...(typeof obj.id === 'string' ? { id: obj.id } : {}),
-        label: String(obj.label || obj.name || 'Deliverable'),
+      const label = String(obj.label ?? obj.name ?? '').trim();
+      if (!label) return null;
+      return {
+        ...(obj.id ? { id: String(obj.id) } : {}),
+        label,
         ...(typeof obj.description === 'string' ? { description: obj.description } : {}),
         required: obj.required !== false,
-        dueDate:
-          typeof obj.due_date === 'string'
-            ? obj.due_date
-            : typeof obj.dueDate === 'string'
-            ? obj.dueDate
-            : null,
-      });
-    }
-  }
-  return items;
+        ...(typeof obj.due_date === 'string' ? { dueDate: obj.due_date } : {}),
+      } as PhaseDeliverableConfig;
+    })
+    .filter((d): d is PhaseDeliverableConfig => Boolean(d));
 }
 
 function parseRubrics(raw: unknown): RubricCriterionConfig[] {
   if (!Array.isArray(raw)) return [];
   const items: RubricCriterionConfig[] = [];
-  raw.forEach((item, idx) => {
-    if (!item || typeof item !== 'object') return;
-    const obj = item as Record<string, unknown>;
+  raw.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const obj = entry as Record<string, unknown>;
     const maxMarks = Number(obj.max_marks ?? obj.maxMarks ?? 0);
     items.push({
       key: String(obj.key || obj.id || `criterion_${idx + 1}`),
@@ -96,20 +114,31 @@ export function mapEvaluationConfigRow(row: Record<string, unknown>): Evaluation
 
 export class EvaluationConfigService {
   static async fetchAllConfigs(): Promise<EvaluationConfigModel[]> {
-    const { data, error } = await supabase
-      .from('evaluation_configs')
-      .select('scope_key, title, phases, updated_at')
-      .order('scope_key');
+    const cached = readCachedConfigs();
+    try {
+      const res = await apiClient.getJson<{
+        records?: Array<{
+          entity_type: string;
+          deleted_at?: string | null;
+          data: Record<string, unknown>;
+        }>;
+      }>('/api/v1/sync/pull', { queryParameters: { since_seq: 0, limit: 500 } });
 
-    if (error) {
-      throw error;
+      const fromSync = (res?.records || [])
+        .filter((r) => r.entity_type === 'evaluation_configs' && !r.deleted_at)
+        .map((r) => mapEvaluationConfigRow(r.data));
+
+      if (fromSync.length > 0) {
+        writeCachedConfigs(fromSync);
+        return fromSync;
+      }
+    } catch (err) {
+      if (!(err instanceof ApiError && (err.isForbidden || err.isFeatureDisabled || err.isOffline))) {
+        // Fallback to cached/default config when sync pull fails
+      }
     }
 
-    if (!data || data.length === 0) {
-      return [DEFAULT_RVCE_EVALUATION_CONFIG];
-    }
-
-    return data.map((row) => mapEvaluationConfigRow(row as Record<string, unknown>));
+    return cached.length > 0 ? cached : [DEFAULT_RVCE_EVALUATION_CONFIG];
   }
 
   static async fetchEffectiveConfig(params: {
@@ -151,15 +180,20 @@ export class EvaluationConfigService {
 
   static async upsertConfig(config: EvaluationConfigModel): Promise<EvaluationConfigModel> {
     const scopeKey = normalizeScopeKey(config.scopeKey);
-    const { data, error } = await supabase.rpc('admin_upsert_evaluation_config_rpc', {
-      p_scope_key: scopeKey,
-      p_title: config.title.trim() || DEFAULT_RVCE_EVALUATION_CONFIG.title,
-      p_phases: this.serializePhasesPayload(config.phases),
+    const data = await apiClient.putJson<Record<string, unknown>>('/api/v1/admin/evaluation-configs', {
+      scope_key: scopeKey,
+      title: config.title.trim() || DEFAULT_RVCE_EVALUATION_CONFIG.title,
+      phases: this.serializePhasesPayload(config.phases),
     });
-    if (error) throw error;
-    if (data && typeof data === 'object') {
-      return mapEvaluationConfigRow(data as Record<string, unknown>);
-    }
-    return { ...config, scopeKey };
+
+    const mapped =
+      data && typeof data === 'object' ? mapEvaluationConfigRow(data) : { ...config, scopeKey };
+
+    const existing = readCachedConfigs();
+    const merged = existing.filter((c) => c.scopeKey !== mapped.scopeKey);
+    merged.push(mapped);
+    merged.sort((a, b) => a.scopeKey.localeCompare(b.scopeKey));
+    writeCachedConfigs(merged);
+    return mapped;
   }
 }

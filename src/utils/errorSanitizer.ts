@@ -1,3 +1,5 @@
+import { ApiError } from '../lib/apiClient';
+
 // Matches Studio lib/core/utils/error_sanitizer.dart
 
 export function formatUserError(
@@ -8,6 +10,10 @@ export function formatUserError(
 
   if (import.meta.env.DEV) {
     console.debug('[SecurityAudit/Error] Diagnostic details:', error);
+  }
+
+  if (error instanceof ApiError) {
+    return error.userMessage;
   }
 
   const errObj = error as { code?: string; message?: string; status?: number } | null;
@@ -29,10 +35,16 @@ export function formatUserError(
       return 'Team code conflict. Please try creating the team again.';
     }
     if (message.includes('appointments')) return 'A meeting is already scheduled for that time slot.';
-    if (message.includes('profiles_usn_key') || (message.includes('usn') && (message.includes('key') || message.includes('unique')))) {
-      return 'This USN is already registered to another student account.';
+    if (
+      message.includes('profiles_usn_key') ||
+      (message.includes('usn') && (message.includes('key') || message.includes('unique')))
+    ) {
+      return 'This student ID is already registered to another student account.';
     }
-    if (message.includes('profiles_email_key') || (message.includes('email') && (message.includes('key') || message.includes('unique')))) {
+    if (
+      message.includes('profiles_email_key') ||
+      (message.includes('email') && (message.includes('key') || message.includes('unique')))
+    ) {
       return 'An account with this email address already exists.';
     }
     return 'A record with these details already exists.';
@@ -48,10 +60,10 @@ export function formatUserError(
 
   if (code === '23514') {
     if (message.includes('chk_usn_format') || message.includes('usn')) {
-      return 'Invalid USN format. Please check your institutional USN (1RV... or RVCE...).';
+      return 'Invalid student ID format. Please verify your institutional identifier.';
     }
     if (message.includes('chk_institution_email') || message.includes('email')) {
-      return 'Only official @rvce.edu.in accounts are permitted.';
+      return 'Only verified institutional email accounts are permitted.';
     }
     if (message.includes('chk_evaluation_configs_scope_key') || message.includes('scope_key')) {
       return 'Invalid evaluation scope key. Use "default", "SEM<1-8>", or "<BRANCH>_SEM<1-8>".';
@@ -66,13 +78,13 @@ export function formatUserError(
     return 'Your email was not found in the verified faculty registry. Please contact the administrator.';
   }
   if (message.includes('already registered to another student')) {
-    return 'This USN is already registered to another student account.';
+    return 'This student ID is already registered to another student account.';
   }
-  if (message.includes('faculty / mentor accounts must use an official rvce faculty email')) {
-    return 'Faculty accounts must use an official RVCE faculty email.';
+  if (message.includes('faculty / mentor accounts must use an official')) {
+    return 'Faculty accounts must use an official institutional faculty email.';
   }
-  if (message.includes('student accounts must use an rvce student email')) {
-    return 'Student accounts must use an official RVCE student email.';
+  if (message.includes('student accounts must use an')) {
+    return 'Student accounts must use an official institutional student email.';
   }
   if (message.includes('decided democratically')) {
     return 'Team lead contributions are decided democratically by team members.';
@@ -81,10 +93,10 @@ export function formatUserError(
     return 'You cannot perform this action while other members remain in the team.';
   }
   if (message.includes('only verified') || message.includes('verify your email')) {
-    return 'Only verified Gmail / Google accounts can edit or add their USN. Please verify your email first.';
+    return 'Only verified accounts can update their student identifier. Please verify your email first.';
   }
   if (message.includes('usn is permanently bound') || message.includes('permanently bound')) {
-    return 'USN update is locked after verification.';
+    return 'Student identifier is locked after verification.';
   }
 
   // Auth messages
@@ -104,7 +116,7 @@ export function formatUserError(
     return 'Too many attempts. Please wait a minute and try again.';
   }
   if (message.includes('email not confirmed')) {
-    return 'Please verify your @rvce.edu.in email address before continuing.';
+    return 'Please verify your institutional email address before continuing.';
   }
 
   if (message.includes('network') || message.includes('failed to fetch') || message.includes('connection')) {
@@ -114,7 +126,6 @@ export function formatUserError(
     return 'The request timed out. Please try again.';
   }
 
-  // Surface Postgres PL/pgSQL trigger / RPC validation exceptions (P0001) cleanly
   if (
     (code === 'P0001' || (rawMessage && typeof errObj?.message === 'string' && 'code' in (errObj || {}))) &&
     rawMessage.trim().length > 0 &&
@@ -123,7 +134,6 @@ export function formatUserError(
     return rawMessage.trim();
   }
 
-  // If the error is a deliberate client validation Error (doesn't expose SQL keywords), return it cleanly
   if (
     error instanceof Error &&
     rawMessage &&

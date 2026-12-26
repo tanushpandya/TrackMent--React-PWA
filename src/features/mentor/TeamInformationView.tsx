@@ -27,7 +27,7 @@ import { TeamService } from '../../services/team.service';
 import { ContributionService } from '../../services/contribution.service';
 import { FeedbackService } from '../../services/feedback.service';
 import { LedgerService } from '../../services/ledger.service';
-import { supabase } from '../../services/supabase';
+import { useTeamSyncSubscription } from '../../hooks/useTeamSync';
 import {
   TeamModel,
   ProfileModel,
@@ -139,31 +139,9 @@ export const TeamInformationView: React.FC = () => {
 
   useEffect(() => {
     loadAllData();
-    if (!teamId) return;
+  }, [loadAllData]);
 
-    const channel = supabase
-      .channel(`realtime:mentor_team_view_${teamId}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'team_evaluations', filter: `team_id=eq.${teamId}` },
-        () => loadAllData()
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'contributions', filter: `team_id=eq.${teamId}` },
-        () => loadAllData()
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'meeting_ledger', filter: `team_id=eq.${teamId}` },
-        () => loadAllData()
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [teamId, loadAllData]);
+  useTeamSyncSubscription(teamId, 'all', loadAllData);
 
   const handleToggleMarksVisibility = async () => {
     if (!team) return;

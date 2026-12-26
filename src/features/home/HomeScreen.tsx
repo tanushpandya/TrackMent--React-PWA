@@ -1,129 +1,131 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import {
-  Sparkles,
-  ArrowRight,
-  ShieldCheck,
-  BarChart3,
-  FileText,
-  Users,
-  Calendar,
-  Award,
-  CheckCircle2,
-  BookOpen,
-  Scale,
-  GraduationCap,
-  Briefcase,
-  Layers,
-} from 'lucide-react';
+import { ArrowUpRight, BookOpen, CheckCircle2, FileCheck2, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useBootstrap } from '../../context/BootstrapContext';
+import { ThemeToggle } from '../../components/common/ThemeToggle';
+import { MagneticButton, SegmentedTabPill } from '../../components/common/MotionPrimitives';
 
 type PreviewRole = 'student' | 'lead' | 'mentor';
 
 const ROLE_PREVIEWS: Record<
   PreviewRole,
   {
-    label: string;
-    badge: string;
+    subtitle: string;
     headline: string;
     summary: string;
-    metrics: { label: string; value: string; accent: string }[];
+    metrics: { label: string; value: string; tone: string }[];
     highlights: string[];
   }
 > = {
   student: {
-    label: 'Student',
-    badge: 'Individual Contributor',
-    headline: 'Track contributions, proofs & CIE marks in one place',
+    subtitle: 'Individual contributor',
+    headline: 'Submit weekly proofs and review faculty attendance logs',
     summary:
-      'Log weekly deliverables with GitHub/PDF proofs, monitor your institutional phase milestones, and view verified consultation attendance.',
+      'Attach repositories or verified documents to milestone contributions, track review status in real time, and inspect published rubric evaluations.',
     metrics: [
-      { label: 'Verified Proofs', value: '12', accent: 'text-[#15803D]' },
-      { label: 'Phase 1 & 2 CIE', value: '44 / 50', accent: 'text-[#1D63ED]' },
-      { label: 'Attendance Logs', value: '100%', accent: 'text-[#0A2540]' },
+      { label: 'Verified proofs', value: '12', tone: 'text-[var(--status-confirmed-text)]' },
+      { label: 'Checkpoint score', value: '44 / 50', tone: 'text-[var(--accent)]' },
+      { label: 'Logged sessions', value: '100%', tone: 'text-[var(--text-primary)]' },
     ],
     highlights: [
-      'Submit proof documents & links with peer-review status tracking',
-      'View authentic RVCE rubric breakdowns directly on your dashboard',
-      'Check upcoming mentor consultation slots & meeting remarks',
+      'Attach links or PDF deliverables under structured weekly deliverables',
+      'Inspect published rubric scores across every evaluation phase',
+      'Check scheduled consultation times and recorded mentor notes',
     ],
   },
   lead: {
-    label: 'Team Lead',
-    badge: 'Squad Coordinator',
-    headline: 'Coordinate your squad, approve proofs & ship phase reports',
+    subtitle: 'Team coordinator',
+    headline: 'Verify squad deliverables and publish official phase reports',
     summary:
-      'Manage team recruitment, verify teammate contributions before mentor review, maintain the objectives checklist, and upload official phase PDFs.',
+      'Coordinate peer recruitment, sign off teammate submissions before faculty review, maintain milestone checklists, and submit phase PDFs.',
     metrics: [
-      { label: 'Pending Reviews', value: '3', accent: 'text-[#B45309]' },
-      { label: 'Objectives Done', value: '4 / 5', accent: 'text-[#15803D]' },
-      { label: 'Squad Progress', value: '82%', accent: 'text-[#1D63ED]' },
+      { label: 'Awaiting sign-off', value: '3', tone: 'text-[var(--status-pending-text)]' },
+      { label: 'Objectives done', value: '4 / 5', tone: 'text-[var(--status-confirmed-text)]' },
+      { label: 'Completion rate', value: '82%', tone: 'text-[var(--accent)]' },
     ],
     highlights: [
-      'Review & approve peer contributions with one-click verification',
-      'Invite engineering peers or process incoming join requests',
-      'Upload Primary & Supplementary RVCE phase reports securely',
+      'Approve or return teammate proofs with clear review remarks',
+      'Invite unallocated classmates or process incoming team join requests',
+      'Upload primary and supplementary phase reports for verification',
     ],
   },
   mentor: {
-    label: 'Faculty Mentor',
-    badge: 'Cohort Evaluator',
-    headline: 'Evaluate cohorts with Gantt timelines & secure PDF previews',
+    subtitle: 'Faculty advisor',
+    headline: 'Review cohort progress with timelines and in-app PDF inspection',
     summary:
-      'Oversee all assigned teams in a clean cohort table or institutional Gantt chart, grade CIE rubrics, broadcast notices, and inspect PDFs safely in-app.',
+      'Monitor assigned teams across table and timeline views, grade institutional rubrics, publish notices, and review submitted reports securely.',
     metrics: [
-      { label: 'Assigned Teams', value: '8', accent: 'text-[#1D63ED]' },
-      { label: 'Avg Cohort Score', value: '86%', accent: 'text-[#15803D]' },
-      { label: 'Pending Meetings', value: '2', accent: 'text-[#B45309]' },
+      { label: 'Assigned squads', value: '8', tone: 'text-[var(--accent)]' },
+      { label: 'Phase average', value: '86%', tone: 'text-[var(--status-confirmed-text)]' },
+      { label: 'Pending reviews', value: '2', tone: 'text-[var(--status-pending-text)]' },
     ],
     highlights: [
-      'Switch seamlessly between Cohort Table and Institutional Phase Gantt',
-      'Preview team PDFs inside an isolated in-app viewer with clean naming',
-      'Export complete Excel CIE marks sheets with one click',
+      'Switch cleanly between cohort table and institutional phase Gantt view',
+      'Inspect submitted team PDFs in memory with structured export naming',
+      'Download complete rubric spreadsheets in XLSX format',
     ],
   },
 };
 
-const FEATURES = [
+const CAPABILITIES = [
   {
-    icon: BarChart3,
-    title: 'Institutional Phase Gantt',
-    desc: 'Canonical RVCE Phase 1, 2 & 3 timelines with prioritized deliverable classification and milestone tracking.',
+    title: 'Phase timeline tracking',
+    desc: 'Structured checkpoints across project phases with clear priority status and milestone completion percentages.',
   },
   {
-    icon: Award,
-    title: 'Authentic RVCE Rubrics',
-    desc: 'Transparent CIE marks allocation, individual member scoring, and mentor-controlled marks visibility.',
+    title: 'Configurable rubric scoring',
+    desc: 'Institution-defined evaluation criteria with team and individual scoring plus faculty-controlled result visibility.',
   },
   {
-    icon: ShieldCheck,
-    title: 'Secure In-App PDF Viewer',
-    desc: 'Documents render inside isolated in-memory Blob viewers so storage credentials are never exposed, with clean team-named downloads.',
+    title: 'Isolated PDF inspection',
+    desc: 'Phase reports render in-memory through signed short-lived URLs with consistent team-coded downloads.',
   },
   {
-    icon: Calendar,
-    title: 'Official Consultation Ledger',
-    desc: 'Schedule mentor meetings, log attendance per student, and preserve permanent meeting remarks.',
+    title: 'Consultation & attendance ledger',
+    desc: 'Schedule mentor appointments, mark per-member attendance, and preserve permanent advising remarks.',
   },
   {
-    icon: Users,
-    title: 'Smart Team Formation',
-    desc: 'Discover peers by branch and skills, send invitations, manage join requests, and select faculty mentors.',
+    title: 'Structured team formation',
+    desc: 'Browse available students by department and skills, issue invitations, manage requests, and pair with faculty mentors.',
   },
   {
-    icon: FileText,
-    title: 'Objectives & Phase Reports',
-    desc: 'Interactive markdown objectives checklists paired with Primary and Supplementary report submission slots.',
+    title: 'Objectives & report slots',
+    desc: 'Checklist tracking mapped directly to dedicated Primary and Supplementary report submission slots.',
+  },
+];
+
+const SNAPSHOT_ROWS = [
+  {
+    item: 'Phase 2 architecture specification',
+    meta: 'PDF report · Uploaded 18m ago',
+    status: 'Verified',
+    pillClass: 'bg-[var(--status-confirmed-bg)] text-[var(--status-confirmed-text)]',
+  },
+  {
+    item: 'Backend sync service pull-request',
+    meta: 'Contribution proof · Lead sign-off',
+    status: 'In review',
+    pillClass: 'bg-[var(--status-pending-bg)] text-[var(--status-pending-text)]',
+  },
+  {
+    item: 'Biweekly faculty consultation',
+    meta: 'Official ledger · 4 / 4 attended',
+    status: 'Recorded',
+    pillClass: 'bg-[var(--accent-soft)] text-[var(--accent)]',
   },
 ];
 
 export const HomeScreen: React.FC = () => {
-  const { user, profile, isMentor, isLead } = useAuth();
+  const { user, profile, isMentor, isLead, isAdmin } = useAuth();
+  const { bootstrap } = useBootstrap();
   const navigate = useNavigate();
   const [activeRole, setActiveRole] = useState<PreviewRole>('mentor');
 
   const dashboardRoute = profile
-    ? isMentor
+    ? isAdmin
+      ? '/admin'
+      : isMentor
       ? '/mentor/dashboard'
       : isLead
       ? '/lead/dashboard'
@@ -133,144 +135,194 @@ export const HomeScreen: React.FC = () => {
   const preview = ROLE_PREVIEWS[activeRole];
 
   return (
-    <div className="min-h-screen flex flex-col">
-      {/* Frosted Top Navigation */}
-      <header className="sticky top-0 z-40 frosted-chrome border-b border-[#D6E4EE]">
+    <div className="min-h-[100dvh] flex flex-col bg-[var(--surface-canvas)] text-[var(--text-primary)]">
+      {/* Top Navigation */}
+      <header className="sticky top-0 z-40 border-b border-[var(--border-subtle)] bg-[var(--surface-nav)]/95 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <Link to="/home" className="flex items-center gap-2.5">
+          <Link to="/home" className="flex items-center gap-2.5 min-w-0">
             <img
-              src="/images/trackment_logo.png"
-              alt="TrackMent"
-              className="w-9 h-9 rounded-xl object-contain shadow-sm"
+              src={bootstrap.branding.logoUrl || '/images/trackment_logo.png'}
+              alt={bootstrap.name || 'TrackMent'}
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).src = '/images/trackment_logo.png';
+              }}
+              className="w-8 h-8 rounded-[8px] object-cover border border-[var(--border-subtle)] shrink-0"
             />
-            <span className="text-base font-extrabold tracking-tight text-[#0A2540]">TrackMent</span>
+            <span className="text-[15px] font-medium tracking-tight text-[var(--text-primary)] truncate">
+              {bootstrap.name || 'TrackMent'}
+            </span>
           </Link>
 
-          <nav className="hidden md:flex items-center gap-6 text-xs font-semibold text-slate-600">
-            <a href="#preview" className="hover:text-[#1D63ED] transition-colors">
-              Workspace Preview
+          <nav
+            aria-label="Landing sections"
+            className="hidden md:flex items-center gap-6 text-[13px] font-normal text-[var(--text-secondary)]"
+          >
+            <a href="#preview" className="hover:text-[var(--text-primary)] transition-colors">
+              Workspace preview
             </a>
-            <a href="#features" className="hover:text-[#1D63ED] transition-colors">
+            <a href="#features" className="hover:text-[var(--text-primary)] transition-colors">
               Capabilities
             </a>
-            <Link to="/manual" className="hover:text-[#1D63ED] transition-colors">
-              User Manual
+            <Link to="/manual" className="hover:text-[var(--text-primary)] transition-colors">
+              User manual
             </Link>
-            <Link to="/terms" className="hover:text-[#1D63ED] transition-colors">
-              Terms &amp; Privacy
+            <Link to="/terms" className="hover:text-[var(--text-primary)] transition-colors">
+              Terms and privacy
             </Link>
           </nav>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <ThemeToggle compact />
             <Link
               to="/manual"
-              className="hidden sm:inline-flex h-9 px-3.5 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0A2540] items-center gap-1.5 transition-colors"
+              className="hidden sm:inline-flex h-10 px-3.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-subtle)] text-[13px] font-medium text-[var(--text-primary)] items-center gap-1.5 transition-colors"
             >
-              <BookOpen className="w-3.5 h-3.5 text-[#1D63ED]" />
+              <BookOpen className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.6} />
               <span>Guide</span>
             </Link>
             <button
               type="button"
               onClick={() => navigate(user ? dashboardRoute : '/login')}
-              className="h-9 px-4 rounded-lg bg-[#1D63ED] hover:bg-[#1752C9] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shadow-sm"
+              className="btn btn-primary h-10 px-4 text-[13px]"
             >
-              <span>{user ? 'Open Workspace' : 'Sign In'}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <span>{user ? 'Open workspace' : 'Sign in'}</span>
             </button>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-14">
-        {/* Hero Section */}
-        <section className="surface-card rounded-2xl p-6 sm:p-10 text-center space-y-5 relative overflow-hidden">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D63ED] text-xs font-bold">
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Academic Project Mentorship</span>
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-12 sm:py-16 space-y-20 sm:space-y-24">
+        {/* Hero Split Layout (Left copy + Right real product workspace snapshot) */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+          <div className="lg:col-span-6 space-y-6 text-left">
+            <h1 className="text-[32px] sm:text-[42px] font-medium tracking-tight text-[var(--text-primary)] leading-[1.15]">
+              Academic project governance for students, leads, and faculty mentors.
+            </h1>
+
+            <p className="text-[15px] sm:text-[16px] text-[var(--text-secondary)] leading-relaxed max-w-xl">
+              Record deliverable proofs, coordinate mentor consultations, keep verified attendance
+              logs, and evaluate institutional rubrics from initial team formation to final defense.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <MagneticButton
+                type="button"
+                onClick={() => navigate(user ? dashboardRoute : '/login')}
+                className="btn btn-primary h-[46px] px-5 rounded-[9px] text-[14px]"
+              >
+                <span>{user ? 'Open my dashboard' : 'Sign in with institution account'}</span>
+                <ArrowUpRight className="w-4 h-4" strokeWidth={1.6} />
+              </MagneticButton>
+              <Link
+                to="/manual"
+                className="h-[46px] px-5 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-subtle)] text-[var(--text-primary)] text-[14px] font-medium inline-flex items-center gap-2 transition-colors"
+              >
+                <BookOpen className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.6} />
+                <span>Read manual</span>
+              </Link>
+            </div>
           </div>
 
-          <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-[#0A2540] max-w-3xl mx-auto leading-tight">
-            One workspace for students, team leads, and faculty mentors.
-          </h1>
+          {/* Focal Moment 1: Grounded Product Checkpoint Snapshot */}
+          <div className="lg:col-span-6">
+            <div className="surface-card rounded-[14px] p-5 space-y-4">
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FileCheck2 className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.6} />
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
+                      Cohort checkpoint overview
+                    </div>
+                    <div className="text-[12px] text-[var(--text-muted)] truncate">
+                      Team TM-248 · Phase 2 verification
+                    </div>
+                  </div>
+                </div>
+                <span className="font-mono text-[12px] px-2.5 py-1 rounded-[6px] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] text-[var(--text-primary)] shrink-0">
+                  44 / 50
+                </span>
+              </div>
 
-          <p className="text-sm sm:text-base text-slate-600 max-w-2xl mx-auto leading-relaxed">
-            TrackMent streamlines engineering project lifecycles at RVCE — from team formation and
-            verified contribution proofs to institutional Gantt timelines, consultation ledgers, and
-            authentic CIE evaluations.
-          </p>
+              <div className="space-y-2.5">
+                {SNAPSHOT_ROWS.map((row) => (
+                  <div
+                    key={row.item}
+                    className="p-3 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                        {row.item}
+                      </div>
+                      <div className="text-[11.5px] text-[var(--text-muted)] mt-0.5 truncate">
+                        {row.meta}
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 px-2 py-0.5 rounded-[6px] text-[11px] font-medium ${row.pillClass}`}
+                    >
+                      {row.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => navigate(user ? dashboardRoute : '/login')}
-              className="h-11 px-6 rounded-xl bg-[#1D63ED] hover:bg-[#1752C9] text-white text-sm font-bold inline-flex items-center gap-2 transition-colors shadow-sm"
-            >
-              <span>{user ? 'Go to My Dashboard' : 'Sign In with College Mail'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-            <Link
-              to="/manual"
-              className="h-11 px-5 rounded-xl border border-[#D6E4EE] bg-white hover:bg-slate-50 text-[#0A2540] text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-            >
-              <BookOpen className="w-4 h-4 text-[#1D63ED]" />
-              <span>User Manual &amp; Troubleshooter</span>
-            </Link>
+              <div className="pt-1 flex items-center justify-between text-[12px] text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--status-confirmed-text)]" strokeWidth={1.6} />
+                  Signed PDF inspection active
+                </span>
+                <span className="font-mono text-[var(--text-secondary)]">Phase 2 of 3</span>
+              </div>
+            </div>
           </div>
         </section>
 
-        {/* Interactive Workspace Preview */}
-        <section id="preview" className="space-y-5">
+        {/* Focal Moment 2: Interactive Role Workspace Preview */}
+        <section id="preview" className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div>
-              <h2 className="text-xl sm:text-2xl font-extrabold text-[#0A2540]">
-                Interactive Workspace Preview
+              <h2 className="text-[22px] sm:text-[26px] font-medium text-[var(--text-primary)]">
+                Workspace views by role
               </h2>
-              <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                Switch roles to explore how TrackMent adapts to each member of the academic workflow.
+              <p className="text-[14px] text-[var(--text-secondary)] mt-1">
+                Switch between student, team lead, and mentor views to see each workflow.
               </p>
             </div>
 
-            <div className="inline-flex rounded-xl border border-[#D6E4EE] bg-white/90 p-1 self-start sm:self-auto">
-              {(
-                [
-                  { id: 'student', label: 'Student', icon: GraduationCap },
-                  { id: 'lead', label: 'Team Lead', icon: Layers },
-                  { id: 'mentor', label: 'Mentor', icon: Briefcase },
-                ] as const
-              ).map((tab) => {
-                const Icon = tab.icon;
-                const isActive = activeRole === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveRole(tab.id)}
-                    className={`h-9 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
-                      isActive
-                        ? 'bg-[#1D63ED] text-white shadow-sm'
-                        : 'text-slate-600 hover:text-[#0A2540]'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedTabPill
+              ariaLabel="Preview role view"
+              activeId={activeRole}
+              onChange={(id) => setActiveRole(id as PreviewRole)}
+              items={[
+                { id: 'student', label: 'Student' },
+                { id: 'lead', label: 'Team lead' },
+                { id: 'mentor', label: 'Faculty mentor' },
+              ]}
+            />
           </div>
 
-          <div className="surface-card rounded-2xl p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+          <div className="surface-card rounded-[14px] p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
             <div className="lg:col-span-7 space-y-4">
-              <span className="inline-block px-2.5 py-1 rounded-md bg-[#EFF6FF] text-[#1D63ED] border border-[#BFDBFE] text-[11px] font-bold uppercase tracking-wider">
-                {preview.badge}
+              <span className="inline-block px-2.5 py-1 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--border-subtle)] text-[12px] font-medium">
+                {preview.subtitle}
               </span>
-              <h3 className="text-xl sm:text-2xl font-bold text-[#0A2540]">{preview.headline}</h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{preview.summary}</p>
+              <h3 className="text-[20px] sm:text-[24px] font-medium text-[var(--text-primary)] leading-snug">
+                {preview.headline}
+              </h3>
+              <p className="text-[14px] text-[var(--text-secondary)] leading-relaxed">
+                {preview.summary}
+              </p>
               <ul className="space-y-2.5 pt-1">
                 {preview.highlights.map((item) => (
-                  <li key={item} className="flex items-start gap-2.5 text-xs sm:text-sm text-[#0A2540]">
-                    <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0 mt-0.5" />
+                  <li
+                    key={item}
+                    className="flex items-start gap-2.5 text-[13.5px] text-[var(--text-primary)]"
+                  >
+                    <CheckCircle2
+                      className="w-4 h-4 text-[var(--status-confirmed-text)] shrink-0 mt-0.5"
+                      strokeWidth={1.6}
+                    />
                     <span>{item}</span>
                   </li>
                 ))}
@@ -281,63 +333,61 @@ export const HomeScreen: React.FC = () => {
               {preview.metrics.map((m) => (
                 <div
                   key={m.label}
-                  className="p-4 rounded-xl border border-[#D6E4EE] bg-slate-50/80 flex items-center justify-between"
+                  className="p-4 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] flex items-center justify-between"
                 >
-                  <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
                     {m.label}
                   </span>
-                  <span className={`text-xl font-extrabold font-mono ${m.accent}`}>{m.value}</span>
+                  <span className={`text-[18px] font-medium font-mono tabular-nums ${m.tone}`}>
+                    {m.value}
+                  </span>
                 </div>
               ))}
             </div>
           </div>
         </section>
 
-        {/* Feature Showcase Grid */}
-        <section id="features" className="space-y-5">
+        {/* Capabilities Grid (Clean typographic cards without repetitive icon boxes) */}
+        <section id="features" className="space-y-6">
           <div>
-            <h2 className="text-xl sm:text-2xl font-extrabold text-[#0A2540]">
-              Built for End-to-End Project Accountability
+            <h2 className="text-[22px] sm:text-[26px] font-medium text-[var(--text-primary)]">
+              Built for verifiable project delivery
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600 mt-1">
-              Every tool required to plan, verify, and evaluate academic software projects.
+            <p className="text-[14px] text-[var(--text-secondary)] mt-1">
+              Structured workflows connecting weekly execution with institutional evaluation.
             </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {FEATURES.map((f) => {
-              const Icon = f.icon;
-              return (
-                <div key={f.title} className="surface-card rounded-xl p-5 space-y-2.5">
-                  <div className="w-10 h-10 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D63ED] flex items-center justify-center">
-                    <Icon className="w-5 h-5" />
-                  </div>
-                  <h3 className="text-sm font-bold text-[#0A2540]">{f.title}</h3>
-                  <p className="text-xs text-slate-600 leading-relaxed">{f.desc}</p>
-                </div>
-              );
-            })}
+            {CAPABILITIES.map((cap) => (
+              <div key={cap.title} className="surface-card rounded-[14px] p-5 space-y-2">
+                <h3 className="text-[15px] font-medium text-[var(--text-primary)]">
+                  {cap.title}
+                </h3>
+                <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                  {cap.desc}
+                </p>
+              </div>
+            ))}
           </div>
         </section>
       </main>
 
       {/* Footer */}
-      <footer className="frosted-chrome border-t border-[#D6E4EE] py-6">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <div className="font-semibold text-[#0A2540]">
-            TrackMent • RVCE Autonomous Project Mentorship Platform
+      <footer className="border-t border-[var(--border-subtle)] bg-[var(--surface-nav)] py-6">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-[12.5px] text-[var(--text-secondary)]">
+          <div className="font-medium text-[var(--text-primary)]">
+            {bootstrap.name || 'TrackMent'} — Academic project portal
           </div>
-          <div className="flex items-center gap-5">
-            <Link to="/manual" className="hover:text-[#1D63ED] inline-flex items-center gap-1 font-medium">
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>User Manual</span>
+          <div className="flex items-center gap-6">
+            <Link to="/manual" className="hover:text-[var(--text-primary)] transition-colors">
+              User manual
             </Link>
-            <Link to="/terms" className="hover:text-[#1D63ED] inline-flex items-center gap-1 font-medium">
-              <Scale className="w-3.5 h-3.5" />
-              <span>Terms &amp; Privacy</span>
+            <Link to="/terms" className="hover:text-[var(--text-primary)] transition-colors">
+              Terms and privacy
             </Link>
-            <Link to="/login" className="hover:text-[#1D63ED] font-semibold text-[#1D63ED]">
-              Sign In →
+            <Link to="/login" className="font-medium text-[var(--accent)] hover:underline">
+              Sign in
             </Link>
           </div>
         </div>

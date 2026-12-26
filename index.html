@@ -2,18 +2,30 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0A2540" />
-    <meta name="description" content="TrackMent — Academic Project Companion & Evidence-Based Governance" />
+    <meta name="theme-color" content="#F7F9FB" />
+    <meta
+      name="description"
+      content="TrackMent — Milestone tracking, mentor consultations, and rubric evaluation for academic engineering cohorts."
+    />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
-    <title>TrackMent — Project Companion</title>
-
-    <!-- Inter font bundled locally via @fontsource/inter (CSP-safe) -->
+    <title>TrackMent — Academic Project Companion</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('trackment_theme') || localStorage.getItem('trackment-theme') || 'system';
+          var dark = pref === 'dark' || (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var root = document.documentElement;
+          root.dataset.theme = dark ? 'dark' : 'light';
+          root.dataset.themePreference = pref;
+          if (dark) root.classList.add('dark');
+          root.style.colorScheme = dark ? 'dark' : 'light';
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="trackment-canvas">
-    <div class="ambient ambient-a"></div>
-    <div class="ambient ambient-b"></div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
