@@ -42,8 +42,6 @@ export interface StudentEmailInfo {
   branchCode: string;
   yearTwoDigits: string;
   branchLabel: string | null;
-  usnPrefix: string;
-  rvcePrefix: string;
 }
 
 export function parseStudentEmail(email?: string | null): StudentEmailInfo | null {
@@ -58,7 +56,5 @@ export function parseStudentEmail(email?: string | null): StudentEmailInfo | nul
     branchCode,
     yearTwoDigits,
     branchLabel: BRANCH_FROM_CODE[code] ?? null,
-    usnPrefix: `1RV${yearTwoDigits}${branchCode}`,
-    rvcePrefix: `RVCE${yearTwoDigits}${branchCode}`,
   };
 }

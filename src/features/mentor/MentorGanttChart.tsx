@@ -35,6 +35,7 @@ import { PhaseConfigModel } from '../../types/evaluationConfig';
 import { AppCard } from '../../components/common/AppCard';
 import { SecurePdfViewerModal } from '../../components/common/SecurePdfViewerModal';
 import { sanitizeExternalUrl } from '../../utils/url';
+import { useBootstrap } from '../../context/BootstrapContext';
 
 // Bounded O(1) date formatter with India Standard Time context
 const dateFormatter = new Intl.DateTimeFormat('en-IN', {
@@ -240,6 +241,7 @@ export const MentorGanttChart: React.FC<Props> = ({
   singleTeamMembers = [],
   singleTeamContributions,
 }) => {
+  const { bootstrap } = useBootstrap();
   // P0 Fix: Manage team selection through a single synchronized ID
   const [pdfPreviewFile, setPdfPreviewFile] = useState<{
     storagePath: string;
@@ -707,7 +709,7 @@ export const MentorGanttChart: React.FC<Props> = ({
                   textTransform: 'uppercase',
                 }}
               >
-                Milestone Timeline & Evidence Matrix • RVCE Experiential Learning
+                Milestone Timeline & Evidence Matrix • {bootstrap.slug ? bootstrap.name : 'Continuous Evaluation'}
               </span>
             </div>
 

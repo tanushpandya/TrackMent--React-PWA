@@ -1,6 +1,6 @@
 import { apiClient, ApiError } from '../lib/apiClient';
 import {
-  DEFAULT_RVCE_EVALUATION_CONFIG,
+  DEFAULT_EVALUATION_CONFIG,
   EvaluationConfigModel,
   PhaseConfigModel,
   PhaseDeliverableConfig,
@@ -77,7 +77,7 @@ export function mapPhaseConfig(raw: Record<string, unknown>, idx: number): Phase
   const maxMarks = Number(raw.max_marks ?? raw.maxMarks ?? 0);
   const weightPct = Number(raw.weight_pct ?? raw.weightPct ?? 0);
   const fallbackPhase =
-    DEFAULT_RVCE_EVALUATION_CONFIG.phases[idx] || DEFAULT_RVCE_EVALUATION_CONFIG.phases[0];
+    DEFAULT_EVALUATION_CONFIG.phases[idx] || DEFAULT_EVALUATION_CONFIG.phases[0];
 
   return {
     id: String(raw.id ?? `phase_${phaseNumber}`),
@@ -102,11 +102,11 @@ export function mapEvaluationConfigRow(row: Record<string, unknown>): Evaluation
           .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
           .map(mapPhaseConfig)
           .sort((a, b) => a.phaseNumber - b.phaseNumber)
-      : DEFAULT_RVCE_EVALUATION_CONFIG.phases;
+      : DEFAULT_EVALUATION_CONFIG.phases;
 
   return {
     scopeKey: normalizeScopeKey(String(row.scope_key ?? row.scopeKey ?? 'default')),
-    title: String(row.title ?? DEFAULT_RVCE_EVALUATION_CONFIG.title),
+    title: String(row.title ?? DEFAULT_EVALUATION_CONFIG.title),
     phases,
     updatedAt: typeof row.updated_at === 'string' ? row.updated_at : undefined,
   };
@@ -138,7 +138,7 @@ export class EvaluationConfigService {
       }
     }
 
-    return cached.length > 0 ? cached : [DEFAULT_RVCE_EVALUATION_CONFIG];
+    return cached.length > 0 ? cached : [DEFAULT_EVALUATION_CONFIG];
   }
 
   static async fetchEffectiveConfig(params: {
@@ -182,7 +182,7 @@ export class EvaluationConfigService {
     const scopeKey = normalizeScopeKey(config.scopeKey);
     const data = await apiClient.putJson<Record<string, unknown>>('/api/v1/admin/evaluation-configs', {
       scope_key: scopeKey,
-      title: config.title.trim() || DEFAULT_RVCE_EVALUATION_CONFIG.title,
+      title: config.title.trim() || DEFAULT_EVALUATION_CONFIG.title,
       phases: this.serializePhasesPayload(config.phases),
     });
 

@@ -59,16 +59,16 @@ export const DEFAULT_INSTITUTION_FEATURE_FLAGS: Record<string, boolean> = {
 };
 
 export const FALLBACK_BOOTSTRAP: InstitutionBootstrapModel = {
-  id: '00000000-0000-0000-0000-000000000001',
-  slug: 'rvce',
-  name: 'R.V. College of Engineering',
-  timezone: 'Asia/Kolkata',
+  id: '',
+  slug: '',
+  name: 'TrackMent',
+  timezone: 'UTC',
   branding: {
-    portalSubtitle: 'Academic Project Mentorship Platform',
+    portalSubtitle: 'Academic Project Portal',
   },
-  allowedEmailDomains: ['rvce.edu.in'],
-  studentIdLabel: 'USN',
-  studentIdRegex: '^(1R[VZ]|RVCE)\\d{2}[A-Z]{2,4}\\d{3}$',
+  allowedEmailDomains: [],
+  studentIdLabel: 'Student ID',
+  studentIdRegex: '^[A-Z0-9][A-Z0-9\\-_/]{3,31}$',
   academicTermType: 'semester',
   maxTerms: 8,
   onboardingMode: 'domain_match',

@@ -35,9 +35,9 @@ export interface EvaluationConfigModel {
   updatedAt?: string;
 }
 
-export const DEFAULT_RVCE_EVALUATION_CONFIG: EvaluationConfigModel = {
+export const DEFAULT_EVALUATION_CONFIG: EvaluationConfigModel = {
   scopeKey: 'default',
-  title: 'RVCE Standard 200-Mark Continuous Evaluation',
+  title: 'Standard 200-Mark Continuous Evaluation',
   phases: [
     {
       id: 'phase_1',
@@ -157,7 +157,7 @@ export function pickBestMatch(
     const found = byScope.get(key);
     if (found) return found;
   }
-  return DEFAULT_RVCE_EVALUATION_CONFIG;
+  return DEFAULT_EVALUATION_CONFIG;
 }
 
 export function getConfigTotalMaxMarks(config: EvaluationConfigModel): number {

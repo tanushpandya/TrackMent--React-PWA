@@ -3,20 +3,18 @@ import { detectDetailedEmailRole, parseStudentEmail } from '../utils/emailRole';
 import { formatUserError } from '../utils/errorSanitizer';
 
 describe('emailRole institutional detection', () => {
-  it('detects RVCE student emails and derives USN prefixes', () => {
-    expect(detectDetailedEmailRole('jairaj.cs23@rvce.edu.in')).toBe('STUDENT');
-    expect(parseStudentEmail('jairaj.ai24@rvce.edu.in')).toEqual({
+  it('detects student emails and parses branch and cohort year dynamically', () => {
+    expect(detectDetailedEmailRole('alex.cs23@university.edu')).toBe('STUDENT');
+    expect(parseStudentEmail('alex.ai24@university.edu')).toEqual({
       branchCode: 'AI',
       yearTwoDigits: '24',
       branchLabel: 'AIML',
-      usnPrefix: '1RV24AI',
-      rvcePrefix: 'RVCE24AI',
     });
   });
 
   it('detects faculty emails without digits as MENTOR', () => {
-    expect(detectDetailedEmailRole('faculty.cs@rvce.edu.in')).toBe('MENTOR');
-    expect(detectDetailedEmailRole('mentor@rvce.edu.in')).toBe('MENTOR');
+    expect(detectDetailedEmailRole('faculty.cs@university.edu')).toBe('MENTOR');
+    expect(detectDetailedEmailRole('mentor@university.edu')).toBe('MENTOR');
   });
 
   it('returns UNKNOWN for malformed or missing emails', () => {

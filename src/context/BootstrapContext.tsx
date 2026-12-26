@@ -164,8 +164,20 @@ export const BootstrapProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   useEffect(() => {
-    void loadBootstrap();
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const urlSlug = params?.get('institution')?.trim() || params?.get('slug')?.trim() || undefined;
+    void loadBootstrap(urlSlug ? { slug: urlSlug } : undefined);
   }, [loadBootstrap]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (bootstrap.slug && bootstrap.name && bootstrap.name !== 'TrackMent') {
+      document.title = `${bootstrap.name} — TrackMent`;
+    } else {
+      document.title = 'TrackMent — Academic Project Portal';
+    }
+  }, [bootstrap.name, bootstrap.slug]);
 
   return (
     <BootstrapContext.Provider

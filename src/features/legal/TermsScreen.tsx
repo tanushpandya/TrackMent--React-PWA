@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Scale,
@@ -11,6 +11,7 @@ import {
   Users,
   BookOpen,
 } from 'lucide-react';
+import { useBootstrap } from '../../context/BootstrapContext';
 
 interface TldrTopic {
   id: string;
@@ -20,60 +21,72 @@ interface TldrTopic {
   keyPoints: string[];
 }
 
-const TLDR_TOPICS: TldrTopic[] = [
-  {
-    id: 'auth',
-    label: 'Account & @rvce.edu.in',
-    question: 'Who can sign in to TrackMent?',
-    answer:
-      'Only verified RVCE students and faculty members with an official @rvce.edu.in institutional email address can authenticate and access project workspaces.',
-    keyPoints: [
-      'Google OAuth & email sign-in strictly enforce the @rvce.edu.in domain.',
-      'Your role (Student, Team Lead, or Mentor) is automatically verified.',
-      'Never share your account credentials or session tokens with others.',
-    ],
-  },
-  {
-    id: 'files',
-    label: 'PDFs & Proof Uploads',
-    question: 'How are our project reports and PDFs handled?',
-    answer:
-      'Uploaded reports and contribution proofs are stored privately in Supabase Storage and rendered inside TrackMent’s isolated in-app Blob PDF viewer so signed URLs are never leaked.',
-    keyPoints: [
-      'Only authorized team members and assigned faculty mentors can view files.',
-      'Downloaded PDFs are automatically named <team_name>_<submission_number>.pdf.',
-      'Do not upload copyrighted third-party material or sensitive personal data.',
-    ],
-  },
-  {
-    id: 'marks',
-    label: 'CIE Marks & Ledger',
-    question: 'Are marks and attendance records official?',
-    answer:
-      'TrackMent records continuous CIE evaluations, rubric scores, and consultation ledger attendance entered by your assigned faculty mentor.',
-    keyPoints: [
-      'Mentors control when CIE marks become visible to students.',
-      'Individual member scores are isolated so you only see your own marks.',
-      'In case of any discrepancy, contact your faculty mentor directly.',
-    ],
-  },
-  {
-    id: 'privacy',
-    label: 'Data & Privacy',
-    question: 'What data does TrackMent store?',
-    answer:
-      'TrackMent stores only academic profile information (name, USN, branch, semester), team membership, contribution logs, meeting remarks, and rubric evaluations.',
-    keyPoints: [
-      'Zero third-party advertising or external data selling.',
-      'Row-Level Security (RLS) isolates data strictly by team and mentor assignment.',
-      'Data is retained strictly for institutional project evaluation.',
-    ],
-  },
-];
-
 export const TermsScreen: React.FC = () => {
-  const [selectedTopicId, setSelectedTopicId] = useState<string>(TLDR_TOPICS[0].id);
-  const activeTopic = TLDR_TOPICS.find((t) => t.id === selectedTopicId) || TLDR_TOPICS[0];
+  const { bootstrap } = useBootstrap();
+  const institutionName = bootstrap.slug ? bootstrap.name : 'TrackMent';
+  const domainLabel =
+    bootstrap.allowedEmailDomains.length > 0
+      ? bootstrap.allowedEmailDomains.map((d) => `@${d}`).join(', ')
+      : 'institutional';
+  const studentIdLabel = bootstrap.studentIdLabel || 'Student ID';
+
+  const tldrTopics = useMemo<TldrTopic[]>(
+    () => [
+      {
+        id: 'auth',
+        label:
+          bootstrap.allowedEmailDomains.length === 1
+            ? `Account & @${bootstrap.allowedEmailDomains[0]}`
+            : 'Institutional Account',
+        question: 'Who can sign in to TrackMent?',
+        answer: `Only verified students, faculty mentors, and administrators with an authorized ${domainLabel} account can authenticate and access ${institutionName} project workspaces.`,
+        keyPoints: [
+          `Google OAuth and email sign-in enforce your institution's configured onboarding and domain rules (${domainLabel}).`,
+          'Your role (Student, Team Lead, Mentor, or Admin) is automatically verified.',
+          'Never share your account credentials or session tokens with others.',
+        ],
+      },
+      {
+        id: 'files',
+        label: 'PDFs & Proof Uploads',
+        question: 'How are our project reports and PDFs handled?',
+        answer:
+          'Uploaded reports and contribution proofs are stored privately in cloud storage and rendered inside TrackMent’s isolated in-app Blob PDF viewer via short-lived signed URLs.',
+        keyPoints: [
+          'Only authorized team members and assigned faculty mentors can view files.',
+          'Downloaded PDFs are automatically named <team_name>_<submission_number>.pdf.',
+          'Do not upload copyrighted third-party material or sensitive personal data.',
+        ],
+      },
+      {
+        id: 'marks',
+        label: 'CIE Marks & Ledger',
+        question: 'Are marks and attendance records official?',
+        answer:
+          'TrackMent records continuous evaluations, rubric scores, and consultation ledger attendance entered by your assigned faculty mentor.',
+        keyPoints: [
+          'Mentors control when evaluation marks become visible to students.',
+          'Individual member scores are isolated so you only see your own marks.',
+          'In case of any discrepancy, contact your faculty mentor directly.',
+        ],
+      },
+      {
+        id: 'privacy',
+        label: 'Data & Privacy',
+        question: 'What data does TrackMent store?',
+        answer: `TrackMent stores only academic profile information (name, ${studentIdLabel}, branch, academic term), team membership, contribution logs, meeting remarks, and rubric evaluations.`,
+        keyPoints: [
+          'Zero third-party advertising or external data selling.',
+          'Tenant-scoped security isolates data strictly by institution, team, and mentor assignment.',
+          'Data is retained strictly for institutional project evaluation.',
+        ],
+      },
+    ],
+    [bootstrap.allowedEmailDomains, domainLabel, institutionName, studentIdLabel]
+  );
+
+  const [selectedTopicId, setSelectedTopicId] = useState<string>('auth');
+  const activeTopic = tldrTopics.find((t) => t.id === selectedTopicId) || tldrTopics[0];
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -117,7 +130,7 @@ export const TermsScreen: React.FC = () => {
         <section className="surface-card rounded-2xl p-6 sm:p-8 space-y-2">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D63ED] text-[11px] font-bold uppercase tracking-wider">
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Institutional Policy • RVCE TrackMent</span>
+            <span>Institutional Policy • {institutionName}</span>
           </span>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0A2540]">
             Terms of Use &amp; Privacy Notice
@@ -143,7 +156,7 @@ export const TermsScreen: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap gap-2">
-            {TLDR_TOPICS.map((topic) => {
+            {tldrTopics.map((topic) => {
               const active = topic.id === activeTopic.id;
               return (
                 <button
@@ -188,7 +201,7 @@ export const TermsScreen: React.FC = () => {
               <span>1. Authentication &amp; Role Access</span>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Access is restricted to active `@rvce.edu.in` accounts. Attempting to bypass role
+              Access is restricted to authorized {domainLabel} accounts. Attempting to bypass role
               guards, impersonate another student or faculty member, or tamper with team records
               violates institutional conduct policies.
             </p>
@@ -247,7 +260,7 @@ export const TermsScreen: React.FC = () => {
             <p className="text-xs text-slate-600 leading-relaxed">
               You may export your personal data archive (JSON) or delete your TrackMent account at any
               time from Profile Settings. Misuse, unauthorized access attempts, or academic dishonesty
-              may result in suspension under RVCE regulations.
+              may result in suspension under {bootstrap.slug ? `${bootstrap.name}` : 'institutional'} regulations.
             </p>
           </div>
         </section>

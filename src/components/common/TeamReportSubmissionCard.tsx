@@ -21,6 +21,7 @@ import { SecurePdfViewerModal } from './SecurePdfViewerModal';
 import { SlowNetworkProgress } from './StateViews';
 import { formatUserError } from '../../utils/errorSanitizer';
 import { useToast } from '../../context/ToastContext';
+import { useBootstrap } from '../../context/BootstrapContext';
 
 interface Props {
   team: TeamModel;
@@ -33,6 +34,7 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
   isLeader = false,
   onUpdated,
 }) => {
+  const { bootstrap } = useBootstrap();
   const { showToast } = useToast();
   const [activeModalSlot, setActiveModalSlot] = useState<{
     slot: TeamReportSlot;
@@ -400,7 +402,7 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
   return (
     <AppCard
       title="Institutional Team Project Reports"
-      subtitle="Official institutional project report, poster, and conference paper slots for RVCE archiving."
+      subtitle={`Official project report, poster, and conference paper slots for ${bootstrap.slug ? bootstrap.name : 'institutional'} archiving.`}
     >
       <div
         style={{
@@ -556,7 +558,7 @@ export const TeamReportSubmissionCard: React.FC<Props> = ({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   disabled={isUploading}
-                  placeholder="e.g. Phase 3 Experiential Learning Report with architecture blueprints"
+                  placeholder="e.g. Phase 3 Project Report with architecture blueprints"
                   style={{
                     width: '100%',
                     padding: '10px 12px',

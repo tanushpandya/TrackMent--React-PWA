@@ -30,6 +30,12 @@ export const InstitutionJoinScreen: React.FC = () => {
   const [joinedSummary, setJoinedSummary] = useState<string | null>(null);
 
   useEffect(() => {
+    if (bootstrap.slug && !slugInput) {
+      setSlugInput(bootstrap.slug);
+    }
+  }, [bootstrap.slug, slugInput]);
+
+  useEffect(() => {
     if (status === 'ready') {
       navigate('/student', { replace: true });
     } else if (status === 'newUser') {
@@ -43,7 +49,7 @@ export const InstitutionJoinScreen: React.FC = () => {
     e?.preventDefault();
     const cleaned = slugInput.trim().toLowerCase();
     if (!cleaned) {
-      setErrorMsg('Enter your institution slug (for example, rvce) to load enrollment rules.');
+      setErrorMsg('Enter your institution slug (for example, your-university) to load enrollment rules.');
       return;
     }
     setLookingUp(true);
@@ -119,7 +125,7 @@ export const InstitutionJoinScreen: React.FC = () => {
                 type="text"
                 value={slugInput}
                 onChange={(e) => setSlugInput(e.target.value)}
-                placeholder="e.g. rvce"
+                placeholder="e.g. your-university"
                 className="flex-1 h-10 px-3 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
               />
               <button
@@ -134,14 +140,17 @@ export const InstitutionJoinScreen: React.FC = () => {
           </form>
 
           <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-4 space-y-2">
-            <div className="text-sm font-medium text-[var(--text-primary)]">{bootstrap.name}</div>
+            <div className="text-sm font-medium text-[var(--text-primary)]">
+              {bootstrap.slug ? bootstrap.name : 'Select an institution workspace'}
+            </div>
             <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              {bootstrap.onboardingMode === 'invite_code' &&
-                'Enrollment mode: Invite code required. Obtain an institutional invite code from your department coordinator.'}
-              {bootstrap.onboardingMode === 'preseeded_roster' &&
-                `Enrollment mode: Pre-seeded roster. Verify using your registered email or ${bootstrap.studentIdLabel}.`}
-              {bootstrap.onboardingMode === 'domain_match' &&
-                `Enrollment mode: Verified domain (${bootstrap.allowedEmailDomains.join(', ') || 'institution email'}). Confirm your details to join.`}
+              {!bootstrap.slug
+                ? 'Enter your institution workspace slug above to load its enrollment rules, email domains, and ID format.'
+                : bootstrap.onboardingMode === 'invite_code'
+                  ? 'Enrollment mode: Invite code required. Obtain an institutional invite code from your department coordinator.'
+                  : bootstrap.onboardingMode === 'preseeded_roster'
+                    ? `Enrollment mode: Pre-seeded roster. Verify using your registered email or ${bootstrap.studentIdLabel}.`
+                    : `Enrollment mode: Verified domain (${bootstrap.allowedEmailDomains.join(', ') || 'institution email'}). Confirm your details to join.`}
             </p>
           </div>
 

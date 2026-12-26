@@ -2,10 +2,17 @@ import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Trash2, ShieldAlert, LogIn, UserCog, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useBootstrap } from '../../context/BootstrapContext';
 
 export const PublicAccountDeletionInfoScreen: React.FC = () => {
   const { profile } = useAuth();
+  const { bootstrap } = useBootstrap();
   const navigate = useNavigate();
+
+  const domainText =
+    bootstrap.allowedEmailDomains.length > 0
+      ? bootstrap.allowedEmailDomains.map((d) => `@${d}`).join(', ')
+      : 'institutional';
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -44,7 +51,7 @@ export const PublicAccountDeletionInfoScreen: React.FC = () => {
           <p className="text-xs sm:text-sm text-[#0A2540] leading-relaxed">
             {profile
               ? `Signed in as ${profile.email}. Open Profile Settings to download your personal data archive (JSON) or permanently delete your account.`
-              : 'Sign in with your @rvce.edu.in account to immediately download your personal data archive or permanently delete your TrackMent account online.'}
+              : `Sign in with your ${domainText} account to immediately download your personal data archive or permanently delete your TrackMent account online.`}
           </p>
           <div>
             <button

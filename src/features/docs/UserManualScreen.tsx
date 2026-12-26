@@ -15,16 +15,25 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { AppCard } from '../../components/common/AppCard';
+import { useBootstrap } from '../../context/BootstrapContext';
 
 export const UserManualScreen: React.FC = () => {
   const navigate = useNavigate();
+  const { bootstrap } = useBootstrap();
   const [activeSection, setActiveSection] = useState<'overview' | 'rubrics' | 'leads' | 'reports' | 'faq' | 'troubleshooter'>('overview');
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
   const [selectedSymptom, setSelectedSymptom] = useState<string>('login');
 
+  const institutionName = bootstrap.slug ? bootstrap.name : 'your institution';
+  const domainLabel =
+    bootstrap.allowedEmailDomains.length > 0
+      ? bootstrap.allowedEmailDomains.map((d) => `@${d}`).join(', ')
+      : 'institutional';
+  const studentIdLabel = bootstrap.studentIdLabel || 'Student ID';
+
   const checklistSteps = [
-    { id: 'c1', text: 'Sign in using your official @rvce.edu.in institutional email' },
-    { id: 'c2', text: 'Complete your Student or Faculty profile with USN / Department' },
+    { id: 'c1', text: `Sign in using your official ${domainLabel} email` },
+    { id: 'c2', text: `Complete your Student or Faculty profile with ${studentIdLabel} / Department` },
     { id: 'c3', text: 'Create or join a project team and confirm your Team Lead' },
     { id: 'c4', text: 'Submit your first contribution with proof links or PDF attachment' },
     { id: 'c5', text: 'Verify your Phase 1, 2 & 3 objectives and consultation ledger' },
@@ -34,7 +43,7 @@ export const UserManualScreen: React.FC = () => {
     login: {
       title: 'Cannot sign in or stuck on Login screen',
       steps: [
-        'Ensure you are using an active @rvce.edu.in email address (personal Gmail accounts are blocked).',
+        `Ensure you are using an active ${domainLabel} email address authorized by ${institutionName}.`,
         'If using Google OAuth, allow popups/redirects and refresh once if the callback hash stalls.',
         'Clear site data for localhost / trackment if an old session token expired.',
       ],
@@ -86,9 +95,9 @@ export const UserManualScreen: React.FC = () => {
       </button>
 
       <PageHeader
-        eyebrow="RVCE INSTITUTIONAL DOCUMENTATION"
+        eyebrow={bootstrap.slug ? `${bootstrap.name.toUpperCase()} DOCUMENTATION` : 'INSTITUTIONAL DOCUMENTATION'}
         title="TrackMent User Manual & Governance SOP"
-        subtitle="Operational standard operating procedures, 200-mark continuous evaluation scheme, and deliverable guidelines."
+        subtitle="Operational standard operating procedures, continuous evaluation schemes, and deliverable guidelines."
       />
 
       {/* Navigation Pills */}
@@ -139,11 +148,12 @@ export const UserManualScreen: React.FC = () => {
       {/* Section 1: Overview & Workflow */}
       {activeSection === 'overview' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <AppCard title="TrackMent Platform Overview" subtitle="Continuous Peer-Accountable Experiential Learning System">
+          <AppCard title="TrackMent Platform Overview" subtitle="Continuous Peer-Accountable Academic Project System">
             <p style={{ fontSize: 13.5, color: '#31566E', lineHeight: 1.6, margin: 0 }}>
-              TrackMent is the institutional project governance and peer-accountability platform developed for RV College
-              of Engineering. It streamlines continuous internal evaluation (CIE), proof deliverable submission, and faculty
-              mentorship supervision across all phases of engineering projects.
+              TrackMent is the institutional project governance and peer-accountability platform{' '}
+              {bootstrap.slug ? `configured for ${bootstrap.name}` : 'built for academic institutions'}.
+              It streamlines continuous internal evaluation (CIE), proof deliverable submission, and faculty
+              mentorship supervision across all phases of student projects.
             </p>
 
             <div
@@ -254,9 +264,9 @@ export const UserManualScreen: React.FC = () => {
       {/* Section 2: Rubrics Marking Scheme */}
       {activeSection === 'rubrics' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <AppCard title="RVCE Experiential Learning 200-Mark Scale" subtitle="Governed by Circular RVCE/DA/030/2026-27">
+          <AppCard title="Standard 200-Mark Continuous Evaluation Scale" subtitle="Configurable per institution, department, and academic term">
             <p style={{ fontSize: 13.5, color: '#31566E', lineHeight: 1.6, margin: '0 0 16px 0' }}>
-              Academic evaluations in TrackMent strictly adhere to the 200-mark Experiential Learning distribution.
+              Academic evaluations in TrackMent follow your institution&apos;s configured evaluation rubric (defaulting to a 200-mark multi-phase distribution).
               Fractional marks are distributed across canonical criteria using the Hamilton-Hare Largest Remainder algorithm.
             </p>
 
@@ -425,8 +435,9 @@ export const UserManualScreen: React.FC = () => {
                   Roster Size & Domain Enforcement
                 </h5>
                 <p style={{ fontSize: 12.5, color: '#5E788C', lineHeight: 1.55, margin: 0 }}>
-                  Teams must strictly consist of members holding verified <code style={{ color: '#0B4D88', fontWeight: 700 }}>@rvce.edu.in</code> accounts.
-                  Maximum team size is 4 members as per institutional academic council norms.
+                  Teams must consist of members holding verified{' '}
+                  <code style={{ color: '#0B4D88', fontWeight: 700 }}>{domainLabel}</code> accounts.
+                  Team size limits follow your institution&apos;s configured cohort policy.
                 </p>
               </div>
 
@@ -460,7 +471,7 @@ export const UserManualScreen: React.FC = () => {
                   Primary Project Report
                 </h4>
                 <ul style={{ fontSize: 12.5, color: '#5E788C', lineHeight: 1.6, paddingLeft: 18, margin: 0 }}>
-                  <li>Comprehensive institutional report adhering to RVCE formatting guidelines.</li>
+                  <li>Comprehensive institutional report adhering to your institution&apos;s formatting guidelines.</li>
                   <li>PDF format only, maximum file size 10 MB.</li>
                   <li>Uploaded exclusively by the authorized Team Lead.</li>
                 </ul>

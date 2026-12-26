@@ -14,6 +14,7 @@ import {
   Check,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useBootstrap } from '../../context/BootstrapContext';
 import { useToast } from '../../context/ToastContext';
 import { AppointmentService } from '../../services/appointment.service';
 import { TeamService } from '../../services/team.service';
@@ -30,6 +31,7 @@ import { formatUserError } from '../../utils/errorSanitizer';
 
 export const SplitTriageScreen: React.FC = () => {
   const { user, profile } = useAuth();
+  const { bootstrap } = useBootstrap();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -175,7 +177,10 @@ export const SplitTriageScreen: React.FC = () => {
   const facultyDisplayName = rawFacultyName.toLowerCase().startsWith('prof')
     ? rawFacultyName
     : `Prof. ${rawFacultyName}`;
-  const facultyDept = profile?.department ? `${profile.department} • RVCE` : 'RVCE Faculty Mentor';
+  const instSuffix = bootstrap.slug ? ` • ${bootstrap.name}` : '';
+  const facultyDept = profile?.department
+    ? `${profile.department}${instSuffix}`
+    : `${bootstrap.slug ? `${bootstrap.name} ` : ''}Faculty Mentor`;
 
   return (
     <div style={{ maxWidth: '1040px', margin: '0 auto', padding: '0 8px 40px' }}>

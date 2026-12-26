@@ -36,8 +36,6 @@ export const StudentProfileScreen: React.FC = () => {
   const navigate = useNavigate();
 
   const emailInfo = parseStudentEmail(user?.email);
-  const supportsRvcePrefixes =
-    bootstrap.slug === 'rvce' || bootstrap.studentIdRegex.includes('1R');
   const termLabel = getAcademicTermLabel(bootstrap.academicTermType);
   const availableTerms = Array.from(
     { length: Math.max(1, bootstrap.maxTerms || 8) },
@@ -51,11 +49,7 @@ export const StudentProfileScreen: React.FC = () => {
       user?.email?.split('@')[0] ||
       ''
   );
-  const [usnFormat, setUsnFormat] = useState<'1RV' | 'RVCE'>(() => {
-    if (profile?.usn?.startsWith('RVCE')) return 'RVCE';
-    return '1RV';
-  });
-  const [usn, setUsn] = useState(profile?.usn || emailInfo?.usnPrefix || '');
+  const [usn, setUsn] = useState(profile?.usn || '');
   const [branch, setBranch] = useState(profile?.branch || emailInfo?.branchLabel || 'CSE');
   const [section, setSection] = useState(profile?.section || 'A');
   const [semester, setSemester] = useState<number>(profile?.semester || 6);
@@ -86,18 +80,6 @@ export const StudentProfileScreen: React.FC = () => {
     }
     return null;
   })();
-
-  const handleUsnFormatChange = (fmt: '1RV' | 'RVCE') => {
-    setUsnFormat(fmt);
-    const trimmed = usn.trim().toUpperCase();
-    if (fmt === 'RVCE' && trimmed.startsWith('1RV')) {
-      setUsn(`RVCE${trimmed.slice(3)}`);
-    } else if (fmt === '1RV' && trimmed.startsWith('RVCE')) {
-      setUsn(`1RV${trimmed.slice(4)}`);
-    } else if (!trimmed && emailInfo) {
-      setUsn(fmt === 'RVCE' ? emailInfo.rvcePrefix : emailInfo.usnPrefix);
-    }
-  };
 
   const addSkill = (e: React.KeyboardEvent | React.MouseEvent) => {
     if ('key' in e && e.key !== 'Enter') return;
@@ -253,29 +235,6 @@ export const StudentProfileScreen: React.FC = () => {
               <label className="form-label" htmlFor="usn">
                 {bootstrap.studentIdLabel}
               </label>
-              {supportsRvcePrefixes && (
-                <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-                  {(['1RV', 'RVCE'] as const).map((fmt) => (
-                    <button
-                      key={fmt}
-                      type="button"
-                      onClick={() => handleUsnFormatChange(fmt)}
-                      style={{
-                        padding: '4px 10px',
-                        borderRadius: 6,
-                        border: usnFormat === fmt ? '1px solid var(--accent)' : '1px solid var(--border-subtle)',
-                        background: usnFormat === fmt ? 'var(--surface-subtle)' : 'var(--surface-elevated)',
-                        color: usnFormat === fmt ? 'var(--accent)' : 'var(--text-secondary)',
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {fmt === '1RV' ? '1RV... (VTU)' : 'RVCE...'}
-                    </button>
-                  ))}
-                </div>
-              )}
               <input
                 id="usn"
                 type="text"
@@ -288,21 +247,17 @@ export const StudentProfileScreen: React.FC = () => {
                 style={{
                   borderColor: usnInlineError ? 'var(--status-danger-text)' : undefined,
                 }}
-                placeholder={
-                  supportsRvcePrefixes
-                    ? usnFormat === 'RVCE'
-                      ? 'RVCE22CS045'
-                      : '1RV22CS045'
-                    : `Enter ${bootstrap.studentIdLabel}`
-                }
+                placeholder={`Enter your ${bootstrap.studentIdLabel}`}
               />
               {usnInlineError ? (
                 <div className="text-[11.5px] text-[var(--status-danger-text)] mt-1">
                   {usnInlineError}
                 </div>
               ) : (
-                supportsRvcePrefixes && (
-                  <div className="form-hint">Accepted: 1RV22CS045 or RVCE22CS045</div>
+                bootstrap.slug && (
+                  <div className="form-hint">
+                    Validated against {bootstrap.name} {bootstrap.studentIdLabel} format.
+                  </div>
                 )
               )}
             </div>

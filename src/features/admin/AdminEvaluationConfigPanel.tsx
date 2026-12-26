@@ -17,7 +17,7 @@ import {
 } from '../../hooks/useEvaluationConfigs';
 import { EvaluationConfigService } from '../../services/evaluationConfig.service';
 import {
-  DEFAULT_RVCE_EVALUATION_CONFIG,
+  DEFAULT_EVALUATION_CONFIG,
   EvaluationConfigModel,
   PhaseConfigModel,
   isValidScopeKey,
@@ -33,12 +33,12 @@ function cloneConfigData(cfg: EvaluationConfigModel): EvaluationConfigModel {
 export const AdminEvaluationConfigPanel: React.FC = () => {
   const { showToast } = useToast();
   const queryClient = useQueryClient();
-  const { data: allConfigs = [DEFAULT_RVCE_EVALUATION_CONFIG], isLoading } =
+  const { data: allConfigs = [DEFAULT_EVALUATION_CONFIG], isLoading } =
     useEvaluationConfigs();
 
   const [selectedScope, setSelectedScope] = useState<string>('default');
   const [draft, setDraft] = useState<EvaluationConfigModel>(() =>
-    cloneConfigData(DEFAULT_RVCE_EVALUATION_CONFIG)
+    cloneConfigData(DEFAULT_EVALUATION_CONFIG)
   );
   const [newScopeInput, setNewScopeInput] = useState('');
   const [cloneSourceScope, setCloneSourceScope] = useState('');
@@ -80,7 +80,7 @@ export const AdminEvaluationConfigPanel: React.FC = () => {
       return;
     }
     const base = cloneConfigData(
-      allConfigs.find((c) => c.scopeKey === selectedScope) || DEFAULT_RVCE_EVALUATION_CONFIG
+      allConfigs.find((c) => c.scopeKey === selectedScope) || DEFAULT_EVALUATION_CONFIG
     );
     base.scopeKey = normalized;
     base.title = `Evaluation Scheme (${normalized})`;
@@ -101,12 +101,12 @@ export const AdminEvaluationConfigPanel: React.FC = () => {
   };
 
   const handleResetDefault = () => {
-    const reset = cloneConfigData(DEFAULT_RVCE_EVALUATION_CONFIG);
+    const reset = cloneConfigData(DEFAULT_EVALUATION_CONFIG);
     reset.scopeKey = draft.scopeKey;
     reset.title =
       draft.scopeKey === 'default'
-        ? DEFAULT_RVCE_EVALUATION_CONFIG.title
-        : `RVCE Standard Scheme (${draft.scopeKey})`;
+        ? DEFAULT_EVALUATION_CONFIG.title
+        : `Standard Evaluation Scheme (${draft.scopeKey})`;
     setDraft(reset);
     setErrorMsg(null);
   };
@@ -306,7 +306,7 @@ export const AdminEvaluationConfigPanel: React.FC = () => {
               className="h-9 px-3 rounded-lg border border-[#D6E4EE] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset RVCE Default</span>
+              <span>Reset Standard Default</span>
             </button>
             <button
               type="button"

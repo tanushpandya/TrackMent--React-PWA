@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { EvaluationConfigService } from '../services/evaluationConfig.service';
 import {
-  DEFAULT_RVCE_EVALUATION_CONFIG,
+  DEFAULT_EVALUATION_CONFIG,
   EvaluationConfigModel,
   pickBestMatch,
 } from '../types/evaluationConfig';
@@ -14,7 +14,7 @@ export function useEvaluationConfigs() {
     queryKey: EVALUATION_CONFIGS_QUERY_KEY,
     queryFn: () => EvaluationConfigService.fetchAllConfigs(),
     staleTime: 5 * 60 * 1000,
-    placeholderData: [DEFAULT_RVCE_EVALUATION_CONFIG],
+    placeholderData: [DEFAULT_EVALUATION_CONFIG],
   });
 }
 
@@ -27,7 +27,7 @@ export function useEffectiveEvaluationConfig(params: {
   isLoading: boolean;
   refetch: () => void;
 } {
-  const { data: configs = [DEFAULT_RVCE_EVALUATION_CONFIG], isLoading, refetch } =
+  const { data: configs = [DEFAULT_EVALUATION_CONFIG], isLoading, refetch } =
     useEvaluationConfigs();
 
   const branch = params.branch ?? null;

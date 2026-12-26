@@ -1,7 +1,7 @@
 /**
- * Largest Remainder (Hamilton-Hare) Allocation Engine with RVCE Institutional Rubrics.
+ * Largest Remainder (Hamilton-Hare) Allocation Engine for Institutional Rubrics.
  * Pure TypeScript implementation preventing fractional rounding discrepancies in academic grading.
- * Aligned with RVCE Experiential Learning circular (RVCE/DA/030/2026-27).
+ * Supports configurable multi-phase continuous evaluation schemes.
  */
 
 export interface RubricCriterion {

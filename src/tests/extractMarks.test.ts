@@ -6,7 +6,7 @@ import {
   formatTotalWithMax,
   scaleMark,
 } from '../utils/extractMarksHelper';
-import { DEFAULT_RVCE_EVALUATION_CONFIG } from '../types/evaluationConfig';
+import { DEFAULT_EVALUATION_CONFIG } from '../types/evaluationConfig';
 import { ProfileModel, TeamEvaluation, TeamModel } from '../types';
 
 const mockTeam: TeamModel = {
@@ -89,7 +89,7 @@ describe('extractMarksHelper', () => {
       team: mockTeam,
       roster: mockRoster,
       evaluations: mockEvals,
-      config: DEFAULT_RVCE_EVALUATION_CONFIG,
+      config: DEFAULT_EVALUATION_CONFIG,
     });
 
     expect(group.totalMax).toBe(200);
@@ -108,7 +108,7 @@ describe('extractMarksHelper', () => {
       team: mockTeam,
       roster: mockRoster,
       evaluations: mockEvals,
-      config: DEFAULT_RVCE_EVALUATION_CONFIG,
+      config: DEFAULT_EVALUATION_CONFIG,
     });
 
     const noRubrics = buildMarksExportMatrix([group], { includeRubrics: false });

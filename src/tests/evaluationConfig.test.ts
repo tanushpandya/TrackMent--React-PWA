@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_RVCE_EVALUATION_CONFIG,
+  DEFAULT_EVALUATION_CONFIG,
   EvaluationConfigModel,
   isValidScopeKey,
   normalizeScopeKey,
@@ -45,18 +45,18 @@ describe('Scoped EvaluationConfig resolution & scope validation', () => {
     expect(resolveScopeCandidates({ branch: 'CSE', semester: null })).toEqual(['default']);
   });
 
-  it('picks highest priority matching scheme and falls back to defaultRvce', () => {
+  it('picks highest priority matching scheme and falls back to default', () => {
     const sem6: EvaluationConfigModel = {
-      ...DEFAULT_RVCE_EVALUATION_CONFIG,
+      ...DEFAULT_EVALUATION_CONFIG,
       scopeKey: 'SEM6',
       title: 'Semester 6 Scheme',
     };
     const cseSem6: EvaluationConfigModel = {
-      ...DEFAULT_RVCE_EVALUATION_CONFIG,
+      ...DEFAULT_EVALUATION_CONFIG,
       scopeKey: 'CSE_SEM6',
       title: 'CSE Semester 6 Scheme',
     };
-    const configs = [DEFAULT_RVCE_EVALUATION_CONFIG, sem6, cseSem6];
+    const configs = [DEFAULT_EVALUATION_CONFIG, sem6, cseSem6];
 
     expect(pickBestMatch(configs, { branch: 'CSE', semester: 6 }).title).toBe(
       'CSE Semester 6 Scheme'

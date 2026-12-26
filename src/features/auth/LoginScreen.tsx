@@ -24,7 +24,7 @@ export const LoginScreen: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const { status, profile, user, isAdmin, authError, signInWithPassword } = useAuth();
-  const { bootstrap } = useBootstrap();
+  const { bootstrap, loadBootstrap } = useBootstrap();
   const { resolvedTheme } = useTheme();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -169,7 +169,9 @@ export const LoginScreen: React.FC = () => {
         </p>
 
         <div className="mt-3 mb-6 inline-flex items-center px-3 py-1 rounded-[6px] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] text-[12px] font-medium text-[var(--accent)]">
-          {bootstrap.name} — {bootstrap.branding.portalSubtitle || 'Project portal'}
+          {bootstrap.slug
+            ? `${bootstrap.name} — ${bootstrap.branding.portalSubtitle || 'Project portal'}`
+            : bootstrap.branding.portalSubtitle || 'Academic Project Portal'}
         </div>
 
         <div className="mb-5">
@@ -220,7 +222,16 @@ export const LoginScreen: React.FC = () => {
                       setEmail(e.target.value);
                       if (errorMsg) setErrorMsg(null);
                     }}
-                    onBlur={() => setEmailTouched(true)}
+                    onBlur={() => {
+                      setEmailTouched(true);
+                      const atIdx = cleanEmail.lastIndexOf('@');
+                      if (!bootstrap.slug && atIdx > 0 && atIdx < cleanEmail.length - 1) {
+                        const domain = cleanEmail.slice(atIdx + 1);
+                        if (domain.includes('.')) {
+                          void loadBootstrap({ emailDomain: domain });
+                        }
+                      }
+                    }}
                     aria-invalid={Boolean(emailFieldError)}
                     className="form-input"
                     style={{

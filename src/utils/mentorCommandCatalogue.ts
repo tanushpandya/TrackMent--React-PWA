@@ -62,7 +62,7 @@ export class MentorCommandCatalogue {
       examples: [
         {
           command: 'Which students have attendance concerns?',
-          description: 'Flag members below the RVCE 75% threshold or with 2+ absences',
+          description: 'Flag members below the 75% attendance threshold or with 2+ absences',
         },
         {
           command: 'Show recent meeting history for my active team.',
@@ -77,7 +77,7 @@ export class MentorCommandCatalogue {
       examples: [
         {
           command: 'Show student marks for my active team.',
-          description: 'View RVCE 40/60/100 phase evaluation marks',
+          description: 'View phase evaluation marks across configured rubrics',
         },
         {
           command: 'Generate a pie chart of contributions for my active team.',

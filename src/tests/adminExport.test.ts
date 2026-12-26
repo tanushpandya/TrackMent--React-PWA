@@ -6,7 +6,7 @@ import {
   canEnableCriterionBreakdown,
 } from '../utils/adminExport';
 import { AdminTeamRow } from '../types/admin';
-import { DEFAULT_RVCE_EVALUATION_CONFIG } from '../types/evaluationConfig';
+import { DEFAULT_EVALUATION_CONFIG } from '../types/evaluationConfig';
 
 const sampleRow = (overrides: Partial<AdminTeamRow> = {}): AdminTeamRow => ({
   teamId: 1,
@@ -72,7 +72,7 @@ describe('adminExport utilities', () => {
         includeCriterionBreakdown: true,
         format: 'xlsx',
       },
-      configs: [DEFAULT_RVCE_EVALUATION_CONFIG],
+      configs: [DEFAULT_EVALUATION_CONFIG],
       rubricScoresByTeam: {
         1: {
           'Phase 1: Synopsis & Architecture': {
@@ -109,7 +109,7 @@ describe('adminExport utilities', () => {
         includeCriterionBreakdown: false,
         format: 'csv',
       },
-      configs: [DEFAULT_RVCE_EVALUATION_CONFIG],
+      configs: [DEFAULT_EVALUATION_CONFIG],
     });
     expect(sheet.totalMatched).toBe(MAX_CUSTOM_EXPORT_ROWS + 50);
     expect(sheet.exportedCount).toBe(MAX_CUSTOM_EXPORT_ROWS);

@@ -5,7 +5,7 @@ import {
   matchEvaluationToPhase,
   resolveMemberEvaluationScore,
 } from '../utils/phaseMatcher';
-import { DEFAULT_RVCE_EVALUATION_CONFIG } from '../types/evaluationConfig';
+import { DEFAULT_EVALUATION_CONFIG } from '../types/evaluationConfig';
 import { TeamEvaluation } from '../types';
 
 describe('phaseMatcher utilities', () => {
@@ -50,12 +50,12 @@ describe('phaseMatcher utilities', () => {
   ];
 
   it('ignores __MARKS_VISIBILITY__ sentinel and matches canonical synonyms & phase numbers', () => {
-    const p1 = DEFAULT_RVCE_EVALUATION_CONFIG.phases[0];
+    const p1 = DEFAULT_EVALUATION_CONFIG.phases[0];
     const matched = matchEvaluationToPhase(evals, p1);
     expect(matched?.id).toBe(2);
 
     const customPhase4 = {
-      ...DEFAULT_RVCE_EVALUATION_CONFIG.phases[0],
+      ...DEFAULT_EVALUATION_CONFIG.phases[0],
       id: 'phase_4',
       phaseNumber: 4,
       name: 'Phase 4: Custom Capstone Jury',
@@ -86,7 +86,7 @@ describe('phaseMatcher utilities', () => {
   });
 
   it('formats configured rubric labels and humanizes unknown snake_case keys', () => {
-    const p1 = DEFAULT_RVCE_EVALUATION_CONFIG.phases[0];
+    const p1 = DEFAULT_EVALUATION_CONFIG.phases[0];
     expect(formatCriterionLabel('problem_definition', p1)).toBe('Problem Definition');
     expect(formatCriterionLabel('novel_hardware_integration')).toBe('Novel Hardware Integration');
   });

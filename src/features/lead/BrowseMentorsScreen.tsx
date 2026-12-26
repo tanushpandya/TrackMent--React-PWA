@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTeam } from '../../context/TeamContext';
+import { useBootstrap } from '../../context/BootstrapContext';
 import { useToast } from '../../context/ToastContext';
 import { TeamService } from '../../services/team.service';
 import { ProfileModel, MentorRequestModel } from '../../types';
@@ -45,6 +46,7 @@ const BRANCH_FILTERS = [
 export const BrowseMentorsScreen: React.FC = () => {
   const { user } = useAuth();
   const { team, mentor, refreshTeam } = useTeam();
+  const { bootstrap } = useBootstrap();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -288,7 +290,7 @@ export const BrowseMentorsScreen: React.FC = () => {
               Find & Ask a Faculty Mentor
             </h2>
             <p style={{ margin: 0, fontSize: '13.5px', color: 'var(--color-text-secondary)' }}>
-              Search RVCE faculty by name or 4-digit faculty code, or filter by branch to ask for mentorship of{' '}
+              Search {bootstrap.slug ? bootstrap.name : 'institutional'} faculty by name or faculty code, or filter by branch to ask for mentorship of{' '}
               <strong>"{team?.teamName}"</strong>.
             </p>
           </div>

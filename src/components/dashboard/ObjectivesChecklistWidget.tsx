@@ -86,7 +86,7 @@ export function serializeObjectives(items: ObjectiveChecklistItem[]): string {
   return items.map((i) => `${i.completed ? '[x]' : '[ ]'} ${i.text.trim()}`).join('\n');
 }
 
-const RVCE_QUICK_SUGGESTIONS = [
+const STANDARD_QUICK_SUGGESTIONS = [
   'Literature Survey & Problem Formulation (Phase 1)',
   'System Architecture & Database Schema Design',
   'Core Algorithm / Module Implementation (Phase 2)',
@@ -356,13 +356,13 @@ export const ObjectivesChecklistWidget: React.FC<Props> = ({
               </div>
               <p style={{ margin: '6px auto 14px', maxWidth: 420, fontSize: 12.5, color: '#7992A1' }}>
                 {isLeader
-                  ? 'Add your project milestones or choose from standard RVCE curriculum deliverables below.'
+                  ? 'Add your project milestones or choose from standard curriculum deliverables below.'
                   : 'Your team lead will establish project milestones and deliverables here.'}
               </p>
 
               {isLeader && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', marginTop: 12 }}>
-                  {RVCE_QUICK_SUGGESTIONS.map((sug, i) => (
+                  {STANDARD_QUICK_SUGGESTIONS.map((sug, i) => (
                     <button
                       key={i}
                       type="button"
@@ -638,7 +638,7 @@ export const ObjectivesChecklistWidget: React.FC<Props> = ({
               <span>Suggested Institutional Deliverables:</span>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {RVCE_QUICK_SUGGESTIONS.filter(
+              {STANDARD_QUICK_SUGGESTIONS.filter(
                 (sug) => !items.some((i) => i.text.toLowerCase().includes(sug.slice(0, 15).toLowerCase()))
               ).slice(0, 3).map((sug, i) => (
                 <button

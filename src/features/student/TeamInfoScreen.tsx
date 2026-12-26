@@ -540,7 +540,7 @@ export const TeamInfoScreen: React.FC = () => {
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-[#0A2540] truncate">{mentor.fullName}</div>
                     <div className="text-[11px] text-slate-500 truncate">
-                      {mentor.department || 'RVCE Faculty'} {mentor.facultyCode ? `• ${mentor.facultyCode}` : ''}
+                      {mentor.department || 'Faculty Mentor'} {mentor.facultyCode ? `• ${mentor.facultyCode}` : ''}
                     </div>
                   </div>
                 </div>
